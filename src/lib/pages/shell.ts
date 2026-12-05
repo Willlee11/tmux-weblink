@@ -52,7 +52,16 @@ export function renderShell(cfg: ShellConfig): string {
   .fixed-header .brand {
     font-size: var(--text-base); font-weight: 600; color: var(--page-fg);
     flex-shrink: 0;
+    /* The logo is the session-list toggle on a phone, so it needs a real touch
+       target (44px) rather than the height of the text itself. */
+    display: inline-flex; align-items: center;
+    min-height: 44px; padding: 0 6px; margin-left: -6px;
+    border-radius: 8px; cursor: pointer;
+    touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+    user-select: none;
   }
+  .fixed-header .brand:active { background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .fixed-header .brand:focus-visible { ${focusRing()} }
   .fixed-header .brand span { color: var(--panel-accent); font-weight: 500; }
   .fixed-header .brand a { color: inherit; text-decoration: none; }
   #header-git {
@@ -127,6 +136,7 @@ export function renderShell(cfg: ShellConfig): string {
     display: flex; align-items: center; gap: 8px;
     padding: 10px 12px; border-radius: 10px;
     cursor: pointer; font-size: var(--text-sm); color: var(--page-fg);
+    touch-action: manipulation;
     text-decoration: none; margin-bottom: 2px;
     transition: background 0.1s;
   }
@@ -528,6 +538,9 @@ export function renderShell(cfg: ShellConfig): string {
     display: inline-flex; align-items: center; justify-content: center;
     min-height: 36px; padding: 6px 14px; border-radius: 8px;
     font-size: var(--text-sm); font-family: inherit; cursor: pointer;
+    /* No double-tap zoom on iOS: a second tap should press the button again,
+       not zoom the page. */
+    touch-action: manipulation;
     border: 1px solid var(--panel-border); background: var(--panel-bg);
     color: var(--page-fg); transition: opacity 0.15s; text-decoration: none;
   }
@@ -775,14 +788,84 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-actions { display: flex; gap: 6px; flex-shrink: 0; }
   .bv-actions .btn { padding: 4px 10px; font-size: 11px; }
 
-  .bots-messages { flex: 1; overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .bots-messages {
+    flex: 1; overflow-y: auto; padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+    /* The transcript is its own scroll surface: momentum scrolling, and the
+       gesture never chains to the page (which would move the pinned view). */
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  /* Shown only while the reader is away from the tail during streaming. */
+  .bv-jump {
+    position: absolute; right: 14px; bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+    z-index: 7; min-width: 44px; height: 44px; padding: 0 12px;
+    border-radius: 22px; border: 1px solid var(--panel-border);
+    background: color-mix(in srgb, var(--panel-bg) 92%, transparent);
+    color: var(--page-fg); font-size: 12px; font-family: var(--font-mono);
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    cursor: pointer; touch-action: manipulation;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  }
+  .bv-jump[hidden] { display: none; }
+  .bv-jump:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-msg { max-width: min(860px, 100%); font-size: 13px; line-height: 1.55; }
-  .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; }
+  .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; }
   .bv-assistant { align-self: flex-start; }
-  .bv-text { white-space: pre-wrap; word-break: break-word; }
+  .bv-text { word-break: break-word; overflow-wrap: anywhere; }
   .bv-thinking { margin-bottom: 6px; color: var(--panel-muted); font-size: 12px; }
   .bv-thinking summary { cursor: pointer; opacity: 0.8; }
   .bv-thinking div { white-space: pre-wrap; border-left: 2px solid var(--panel-border); padding-left: 8px; margin-top: 4px; }
+
+  /* ── Rendered markdown in a message ── */
+  .bv-text > :first-child, .bv-user > :first-child { margin-top: 0; }
+  .bv-text > :last-child, .bv-user > :last-child { margin-bottom: 0; }
+  .bv-text p, .bv-user p { margin: 0 0 8px; }
+  .bv-text h1, .bv-text h2, .bv-text h3, .bv-text h4, .bv-text h5, .bv-text h6 {
+    margin: 14px 0 6px; line-height: 1.3; font-weight: 600;
+  }
+  .bv-text h1 { font-size: 17px; }
+  .bv-text h2 { font-size: 15.5px; }
+  .bv-text h3 { font-size: 14px; }
+  .bv-text h4, .bv-text h5, .bv-text h6 { font-size: 13px; color: var(--panel-muted); }
+  .bv-text ul, .bv-text ol { margin: 0 0 8px; padding-left: 20px; }
+  .bv-text li { margin: 2px 0; }
+  .bv-text li > ul, .bv-text li > ol { margin: 2px 0; }
+  .bv-text li > input[type="checkbox"] { margin: 0 5px 0 -16px; vertical-align: middle; }
+  .bv-text a, .bv-user a { color: var(--panel-accent); text-decoration: underline; text-underline-offset: 2px; }
+  .bv-text code, .bv-user code {
+    font-family: var(--font-mono); font-size: 11.5px;
+    background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 55%);
+    border: 1px solid var(--panel-border); border-radius: 4px; padding: 0 4px;
+  }
+  .bv-text blockquote {
+    margin: 0 0 8px; padding: 1px 10px;
+    border-left: 2px solid var(--panel-border); color: var(--panel-muted);
+  }
+  .bv-text hr { border: none; border-top: 1px solid var(--panel-border); margin: 12px 0; }
+  .bv-table { max-width: 100%; overflow-x: auto; margin: 0 0 8px; }
+  .bv-text table { border-collapse: collapse; font-size: 12px; }
+  .bv-text th, .bv-text td { border: 1px solid var(--panel-border); padding: 4px 8px; vertical-align: top; }
+  .bv-text th { background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 55%); font-weight: 600; }
+  .bv-code {
+    margin: 0 0 8px; border: 1px solid var(--panel-border); border-radius: 8px;
+    background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 45%); overflow: hidden;
+  }
+  .bv-code-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 3px 8px; border-bottom: 1px solid var(--panel-border);
+    font-family: var(--font-mono); font-size: 10px; color: var(--panel-muted);
+  }
+  .bv-code-copy {
+    background: none; border: none; color: var(--panel-muted); cursor: pointer;
+    font-family: inherit; font-size: 10px; padding: 2px 4px; border-radius: 4px;
+  }
+  .bv-code-copy:hover { color: var(--panel-accent); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .bv-code pre { margin: 0; padding: 8px 10px; overflow-x: auto; }
+  .bv-code code {
+    font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
+    background: none; border: none; padding: 0; white-space: pre;
+  }
 
   .bv-tool { border: 1px solid var(--panel-border); border-radius: 8px; background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 45%); font-family: var(--font-mono); font-size: 11.5px; }
   .bv-tool > summary { padding: 6px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
@@ -804,16 +887,28 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-notice-error { color: var(--panel-danger, #e5534b); }
 
   /* Same look and metrics as the terminal's mobile input row (.mk-input). */
-  .bots-composer { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--panel-border); background: var(--panel-bg); flex-shrink: 0; align-items: stretch; }
+  .bots-composer-wrap { flex-shrink: 0; border-top: 1px solid var(--panel-border); background: var(--panel-bg); }
+  .bv-composer-error {
+    padding: 6px 10px; font-size: 11.5px; line-height: 1.45; word-break: break-word;
+    color: var(--panel-danger, #e5534b);
+  }
+  .bv-composer-error[hidden] { display: none; }
+  .bots-composer { display: flex; gap: 4px; padding: 6px 8px; align-items: stretch; }
+  .bots-composer .btn.primary[aria-busy="true"] { opacity: 0.55; cursor: default; }
+  .bots-composer .btn.primary:disabled { filter: none; }
   .bots-composer textarea {
     flex: 1; resize: none; box-sizing: border-box;
     min-height: 38px; max-height: 80px;
+    /* Focus on the first tap: no double-tap zoom and no 300ms click delay. */
+    touch-action: manipulation;
     background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 50%);
     color: var(--page-fg); border: 1px solid var(--panel-border);
     border-radius: 8px; padding: 6px 10px;
     font-family: var(--font-mono); font-size: var(--text-base); line-height: 1.4; outline: none;
   }
   .bots-composer textarea:focus { border-color: var(--panel-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--panel-accent) 15%, transparent); }
+  /* Same muted placeholder as the terminal's mobile input row. */
+  .bots-composer textarea::placeholder { color: var(--panel-muted); opacity: 0.6; }
   .bots-composer .btn.primary {
     min-width: 44px; padding: 0 12px; border: none; color: white;
     background: var(--panel-success); border-radius: 8px; cursor: pointer;
@@ -865,10 +960,14 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-mode-menu { position: fixed; left: 10px; right: 10px; top: auto; bottom: 10px; width: auto; max-height: 60vh; overflow-y: auto; }
     .bots-messages { padding: 10px; }
     .bv-msg { max-width: 100%; }
-    .bots-composer { padding: 8px 10px; gap: 6px; }
+    /* Keep the field clear of the home-indicator gesture bar. */
+    .bots-composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px; gap: 6px; }
     .bv-approval-actions { flex-wrap: wrap; }
     .bv-reason { flex: 1 1 100%; }
     .sidebar { flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--panel-border); transition: max-height 0.2s; }
+    /* An expanded list must leave room for the terminal/chat below it; without a
+       cap a long session list pushed the main area off-screen. */
+    .sidebar:not(.collapsed) { max-height: 62dvh; }
     .sidebar.collapsed .sidebar-content { display: none; }
     .sidebar.collapsed .sidebar-footer { display: none; }
     .sidebar.collapsed { max-height: 48px; overflow: hidden; }
@@ -888,6 +987,7 @@ export function renderShell(cfg: ShellConfig): string {
      breakpoint, applied unconditionally when the html has .force-narrow. */
   html.force-narrow .app-layout { flex-direction: column; }
   html.force-narrow .sidebar { flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--panel-border); transition: max-height 0.2s; }
+  html.force-narrow .sidebar:not(.collapsed) { max-height: 62dvh; }
   html.force-narrow .sidebar.collapsed .sidebar-content { display: none; }
   html.force-narrow .sidebar.collapsed .sidebar-footer { display: none; }
   html.force-narrow .sidebar.collapsed { max-height: 48px; overflow: hidden; }
@@ -946,7 +1046,7 @@ export function renderShell(cfg: ShellConfig): string {
 </script>
 
 <header class="fixed-header">
-  <div class="brand" id="brand-toggle">tmux<span>-weblink</span></div>
+  <div class="brand" id="brand-toggle" role="button" tabindex="0" aria-label="Toggle session list" aria-expanded="true" title="Toggle session list">tmux<span>-weblink</span></div>
   <div class="header-actions">
   </div>
   <div id="header-git" title="Click to browse repository"></div>
@@ -1128,13 +1228,32 @@ ${newSessionModalScript('__onSessionCreated')}
 </script>
 <script>
 (function(){
-  /* Logo toggle sidebar */
+  /* Logo toggles the session list. It is the main way out of the bot chat on a
+     phone, so it acts on pointerdown (a tap during heavy streaming output still
+     lands) and a double tap in quick succession cannot undo itself. */
   var brand = document.getElementById('brand-toggle');
   var sbar = document.querySelector('.sidebar');
   if (brand && sbar) {
-    brand.addEventListener('click', function(e) {
-      sbar.classList.toggle('collapsed');
+    var setExpanded = function(expanded) {
+      sbar.classList.toggle('collapsed', !expanded);
+      brand.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      /* Unpin/repin the bot chat before the next paint, so the list is never
+         drawn underneath the pinned chat view. */
+      if (window.__syncBotsViewport) window.__syncBotsViewport();
+    };
+    var lastToggle = 0;
+    var toggle = function(e) {
+      if (e) e.preventDefault();
+      var now = Date.now();
+      if (now - lastToggle < 350) return;
+      lastToggle = now;
+      setExpanded(sbar.classList.contains('collapsed'));
+    };
+    brand.addEventListener('pointerdown', toggle);
+    brand.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter' || e.key === ' ') toggle(e);
     });
+    brand.setAttribute('aria-expanded', sbar.classList.contains('collapsed') ? 'false' : 'true');
   }
 
   /* Mobile keys: collapsible strip, expanded by tapping the space under the

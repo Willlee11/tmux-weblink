@@ -20,6 +20,9 @@ import { TERMINAL_STATUSES } from './types.js';
 const MAX_DEPTH = 4;
 const MAX_CONCURRENT_PER_PROJECT = 8;
 
+/** Statuses in which a new message must steer the run instead of starting one. */
+const BUSY_STATUSES: BotInstance['status'][] = ['starting', 'running', 'waiting_input', 'waiting_approval'];
+
 type Listener = (event: BotEvent) => void;
 
 export class BotManager {
@@ -31,6 +34,8 @@ export class BotManager {
 	private listeners = new Set<Listener>();
 	private approvals = new Map<string, Map<string, Approval>>();
 	private recent = new Map<string, BotEvent[]>();
+	/** Bots whose agent run is in flight; a prompt then has to steer or follow up. */
+	private streaming = new Set<string>();
 
 	constructor(port: number) {
 		this.token = this.store.token;
@@ -187,6 +192,7 @@ export class BotManager {
 			},
 			onExit: () => {
 				this.runtimes.delete(inst.id);
+				this.streaming.delete(inst.id);
 				const current = this.store.getInstance(inst.id);
 				if (current && !TERMINAL_STATUSES.includes(current.status)) {
 					this.setStatus(inst.id, 'failed', 'pi exited unexpectedly');
@@ -208,11 +214,13 @@ export class BotManager {
 		const at = new Date().toISOString();
 		switch (type) {
 			case 'agent_start':
+				this.streaming.add(botId);
 				this.setStatus(botId, 'running');
 				break;
 			case 'agent_end':
 				break;
 			case 'agent_settled':
+				this.streaming.delete(botId);
 				this.setStatus(botId, raw.aborted === true ? 'cancelled' : 'completed');
 				break;
 			case 'message_start':
@@ -433,27 +441,37 @@ export class BotManager {
 		// session file on the next message instead of failing with "not running".
 		if (!this.runtimes.has(id)) {
 			this.resume(id);
-			const deadline = Date.now() + 20_000;
+			const deadline = Date.now() + 10_000;
 			while (!this.runtimes.has(id) && Date.now() < deadline) {
 				await new Promise((resolve) => setTimeout(resolve, 150));
 			}
 		}
 		const rpc = this.runtimes.get(id);
-		if (!rpc) throw new Error('bot is not running');
+		if (!rpc) {
+			const status = this.store.getInstance(id)?.status;
+			throw new Error(
+				status === 'queued'
+					? 'bot is queued behind other bots in this project; send again once it starts'
+					: 'bot is still starting; send again in a moment',
+			);
+		}
 		const at = new Date().toISOString();
 		this.emit(id, { type: 'user', text, at });
 		const command: Record<string, unknown> = { type: 'prompt', message: text };
-		if (mode === 'steer') command.streamingBehavior = 'steer';
+		// A message written while the bot is working steers the current run: Pi queues
+		// it for after the running turn's tool calls instead of starting a second run
+		// (which it would reject). Passing the behavior while idle is harmless.
+		const busy = this.streaming.has(id) || BUSY_STATUSES.includes(inst.status);
 		if (mode === 'follow_up') command.streamingBehavior = 'followUp';
-		if (!command.streamingBehavior && (inst.status === 'running' || inst.status === 'waiting_approval')) {
-			command.streamingBehavior = 'steer';
-		}
+		else if (mode === 'steer' || busy) command.streamingBehavior = 'steer';
 		try {
-			await rpc.request(command, 20_000);
+			await rpc.request(command, 30_000);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			if (!command.streamingBehavior && /streaming/i.test(message)) {
-				await rpc.request({ ...command, streamingBehavior: 'steer' }, 20_000);
+			// Our status can lag behind the agent; treat the "already streaming"
+			// rejection as a retryable steer instead of dropping the message.
+			if (!command.streamingBehavior && /stream/i.test(message)) {
+				await rpc.request({ ...command, streamingBehavior: 'steer' }, 30_000);
 				return;
 			}
 			throw error;
@@ -470,6 +488,7 @@ export class BotManager {
 			/* ignore */
 		}
 		this.runtimes.delete(id);
+		this.streaming.delete(id);
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
 		this.pump();
 	}
@@ -494,6 +513,7 @@ export class BotManager {
 			/* ignore */
 		}
 		this.runtimes.delete(id);
+		this.streaming.delete(id);
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);
 		this.recent.delete(id);

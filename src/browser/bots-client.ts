@@ -63,6 +63,10 @@ type Item =
 	| { kind: 'notice'; level: string; text: string };
 
 import { icon } from '../lib/icons.js';
+import { createMarkdownRenderer } from './markdown.js';
+
+/** Assistant and user messages are markdown; tool output stays preformatted. */
+const renderMarkdown = createMarkdownRenderer(document);
 
 const state = {
 	catalog: null as Catalog | null,
@@ -75,6 +79,14 @@ const state = {
 	pollTimer: 0,
 	renderQueued: false,
 };
+
+/** Reused and patched per streamed frame, so the list is never rebuilt wholesale. */
+let renderedItems: { item: Item; snapshot: Snapshot; node: HTMLElement }[] = [];
+/** False once the reader scrolls up; streaming must not yank them back down. */
+let stickToBottom = true;
+/** One in-flight send at a time; the button is disabled meanwhile. */
+let sending = false;
+let lastRenderAt = 0;
 
 function token(): string {
 	try {
@@ -124,6 +136,21 @@ function statusColor(status: string): string {
  * visualViewport keeps it exact in both directions.
  */
 function syncBotsViewport(): void {
+	// iOS fires visualViewport resize/scroll many times while the keyboard animates;
+	// writing six style properties per event makes the page fight the animation and
+	// the keyboard can give up. Coalesce to one write per frame, and skip the write
+	// when nothing changed.
+	if (viewportFrame) return;
+	viewportFrame = requestAnimationFrame(() => {
+		viewportFrame = 0;
+		applyBotsViewport();
+	});
+}
+
+let viewportFrame = 0;
+let appliedViewport = '';
+
+function applyBotsViewport(): void {
 	const view = document.getElementById('bots-view');
 	if (!view) return;
 	const vv = window.visualViewport;
@@ -135,14 +162,23 @@ function syncBotsViewport(): void {
 		// Start below the fixed app header, otherwise it covers the bot toolbar.
 		const header = document.querySelector('.fixed-header') as HTMLElement | null;
 		const headerH = header ? Math.round(header.getBoundingClientRect().height) : 0;
+		const top = Math.round(vv.offsetTop) + headerH;
+		const left = Math.round(vv.offsetLeft);
+		const width = Math.round(vv.width);
+		const height = Math.max(120, Math.round(vv.height) - headerH);
+		const next = `fixed|${top}|${left}|${width}|${height}`;
+		if (next === appliedViewport) return;
+		appliedViewport = next;
 		view.style.position = 'fixed';
-		view.style.top = `${Math.round(vv.offsetTop) + headerH}px`;
-		view.style.left = `${Math.round(vv.offsetLeft)}px`;
-		view.style.width = `${Math.round(vv.width)}px`;
-		view.style.height = `${Math.max(120, Math.round(vv.height) - headerH)}px`;
+		view.style.top = `${top}px`;
+		view.style.left = `${left}px`;
+		view.style.width = `${width}px`;
+		view.style.height = `${height}px`;
 		view.style.right = 'auto';
 		view.style.bottom = 'auto';
 	} else {
+		if (appliedViewport === '') return;
+		appliedViewport = '';
 		view.style.position = '';
 		view.style.top = '';
 		view.style.left = '';
@@ -157,7 +193,16 @@ window.visualViewport?.addEventListener('resize', syncBotsViewport);
 window.visualViewport?.addEventListener('scroll', syncBotsViewport);
 window.addEventListener('resize', syncBotsViewport);
 // Expanding/collapsing the sidebar changes what the view may cover.
-document.addEventListener('click', () => setTimeout(syncBotsViewport, 0));
+document.addEventListener('click', syncBotsViewport);
+// The brand, a session row and the mode buttons all change the sidebar class;
+// follow every path, not just clicks, so an expanded list is never painted
+// underneath the pinned chat view.
+const sidebarEl = document.querySelector('.sidebar');
+if (sidebarEl) {
+	new MutationObserver(syncBotsViewport).observe(sidebarEl, { attributes: true, attributeFilter: ['class'] });
+}
+// The brand handler in the shell page calls this synchronously, before paint.
+(window as any).__syncBotsViewport = syncBotsViewport;
 
 // ── state publishing ───────────────────────────────────────────────────────
 function renderSidebar(): void {
@@ -285,40 +330,122 @@ function buildView(): void {
 
 	const messages = el('div', 'bots-messages');
 	messages.id = 'bots-messages';
+	const jump = el('button', 'bv-jump');
+	jump.type = 'button';
+	jump.id = 'bv-jump';
+	jump.innerHTML = `${icon('chevron-down', 'width="14" height="14"')}<span>Latest</span>`;
+	jump.title = 'Jump to the latest message';
+	jump.hidden = true;
+	jump.onclick = () => {
+		stickToBottom = true;
+		messages.scrollTop = messages.scrollHeight;
+		jump.hidden = true;
+	};
+	// Follow the tail unless the reader scrolled up: forcing the view back to the
+	// bottom while a reply streams made the transcript impossible to read.
+	const syncFollow = (): void => {
+		stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
+		jump.hidden = stickToBottom;
+	};
+	messages.addEventListener('scroll', syncFollow, { passive: true });
+	// A drag or a wheel is the reader taking over: stop following at once rather
+	// than fighting the gesture until it passes the threshold.
+	messages.addEventListener(
+		'touchmove',
+		() => {
+			stickToBottom = false;
+			jump.hidden = messages.scrollHeight - messages.clientHeight < 1;
+		},
+		{ passive: true },
+	);
+	messages.addEventListener(
+		'wheel',
+		() => {
+			stickToBottom = false;
+		},
+		{ passive: true },
+	);
 
+	const composerWrap = el('div', 'bots-composer-wrap');
+	const composerError = el('div', 'bv-composer-error');
+	composerError.id = 'bv-composer-error';
+	composerError.hidden = true;
 	const composer = el('div', 'bots-composer');
 	const input = el('textarea');
 	input.id = 'bots-input';
 	input.rows = 1;
-	input.placeholder = 'Message the bot…  (Enter to send, Shift+Enter for newline)';
+	// Short enough to fit a phone-width field: the long "Enter to send" hint was
+	// clipped mid-word in the mobile layout.
+	input.placeholder = 'Message the bot…';
+	input.spellcheck = false;
+	// A phone keyboard's return key inserts a newline here, so a half-written
+	// message is never submitted by accident; the send button is the way out.
+	const touchKeyboard = window.matchMedia('(pointer: coarse)').matches;
+	if (!touchKeyboard) input.enterKeyHint = 'send';
 	input.onkeydown = (event) => {
-		if (event.key === 'Enter' && !event.shiftKey) {
-			event.preventDefault();
-			void sendInput();
-		}
+		if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+		if (touchKeyboard || event.keyCode === 229) return;
+		event.preventDefault();
+		void sendInput();
 	};
+	input.oninput = () => setComposerError(null);
 	const send = el('button', 'btn primary');
+	send.id = 'bv-send';
 	send.title = 'Send';
 	send.setAttribute('aria-label', 'Send');
 	send.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 	send.onclick = () => void sendInput();
 	composer.append(input, send);
+	// The field is the whole row: tapping the padding next to it focuses the
+	// textarea too, instead of doing nothing.
+	composer.addEventListener('click', (event) => {
+		const target = event.target as HTMLElement | null;
+		if (target?.closest('button')) return;
+		if (document.activeElement !== input) input.focus();
+	});
+	composerWrap.append(composerError, composer);
 
-	view.append(head, messages, composer);
+	view.append(head, messages, jump, composerWrap);
 	document.querySelector('.main-area')?.appendChild(view);
 
 	document.getElementById('bots-modal') || buildModal();
 }
 
+function setComposerError(message: string | null): void {
+	const error = document.getElementById('bv-composer-error');
+	if (!error) return;
+	error.textContent = message ?? '';
+	error.hidden = !message;
+}
+
+function setSending(value: boolean): void {
+	const button = document.getElementById('bv-send') as HTMLButtonElement | null;
+	if (!button) return;
+	button.disabled = value;
+	button.setAttribute('aria-busy', value ? 'true' : 'false');
+	button.title = value ? 'Sending…' : 'Send';
+}
+
 async function sendInput(): Promise<void> {
 	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
-	if (!input || !state.activeId || !input.value.trim()) return;
+	if (!input || !state.activeId || sending || !input.value.trim()) return;
+	const botId = state.activeId;
 	const text = input.value;
-	input.value = '';
+	setComposerError(null);
+	setSending(true);
 	try {
-		await api(`/api/bots/${state.activeId}/input`, { method: 'POST', body: JSON.stringify({ text }) });
+		// The server steers a running bot (Pi queues the message for after the
+		// current turn's tool calls) instead of rejecting it.
+		await api(`/api/bots/${botId}/input`, { method: 'POST', body: JSON.stringify({ text }) });
+		// Keep anything typed while the request was in flight.
+		if (input.value === text) input.value = '';
+		stickToBottom = true;
 	} catch (error) {
-		pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) });
+		// Never clear on failure: the text stays put and the reason is visible
+		// right above the field, so a tap is never a dead end.
+		setComposerError(error instanceof Error ? error.message : String(error));
+	} finally {
+		setSending(false);
 	}
 }
 
@@ -329,6 +456,8 @@ function withActive(fn: (id: string) => Promise<unknown>): void {
 
 function closeBot(): void {
 	state.activeId = null;
+	renderedItems = [];
+	stickToBottom = true;
 	syncBotsViewport();
 	const view = document.getElementById('bots-view');
 	if (view) view.hidden = true;
@@ -355,6 +484,10 @@ function closeBot(): void {
 
 async function openBot(id: string): Promise<void> {
 	state.activeId = id;
+	renderedItems = [];
+	stickToBottom = true;
+	const jumpButton = document.getElementById('bv-jump');
+	if (jumpButton) jumpButton.hidden = true;
 	// Same behaviour as opening a tmux session on a phone: get the sidebar out of
 	// the way so the chat is visible straight away.
 	(window as any).__collapseSidebar?.();
@@ -448,50 +581,140 @@ function pushItem(item: Item, botId = state.activeId): void {
 function scheduleRender(): void {
 	if (state.renderQueued) return;
 	state.renderQueued = true;
-	requestAnimationFrame(() => {
+	// Deltas arrive faster than a phone can paint. Coalescing for ~60ms keeps the
+	// main thread free enough for taps, focus and the soft keyboard to work while
+	// a reply streams (a full rebuild per frame made the composer feel dead).
+	const wait = Math.max(0, 60 - (performance.now() - lastRenderAt));
+	window.setTimeout(() => {
 		state.renderQueued = false;
+		lastRenderAt = performance.now();
 		renderTranscript();
-	});
+	}, wait);
+}
+
+/** The mutable parts of an item; string fields compare by reference until they change. */
+type Snapshot = {
+	text?: string;
+	thinking?: string;
+	phase?: string;
+	output?: string;
+	error?: boolean;
+	durationMs?: number;
+	decided?: string;
+	approvalState?: string;
+};
+
+function snapshotOf(item: Item): Snapshot {
+	switch (item.kind) {
+		case 'assistant':
+			return { text: item.text, thinking: item.thinking };
+		case 'tool':
+			return { phase: item.phase, output: item.output, error: item.isError, durationMs: item.durationMs };
+		case 'approval':
+			return { decided: item.decided, approvalState: item.approval.state };
+		default:
+			return {};
+	}
+}
+
+function snapshotChanged(before: Snapshot, after: Snapshot): boolean {
+	return (
+		before.text !== after.text ||
+		before.thinking !== after.thinking ||
+		before.phase !== after.phase ||
+		before.output !== after.output ||
+		before.error !== after.error ||
+		before.durationMs !== after.durationMs ||
+		before.decided !== after.decided ||
+		before.approvalState !== after.approvalState
+	);
+}
+
+function renderItem(item: Item): HTMLElement {
+	if (item.kind === 'user') {
+		const bubble = el('div', 'bv-msg bv-user');
+		bubble.appendChild(renderMarkdown(item.text));
+		return bubble;
+	}
+	if (item.kind === 'assistant') {
+		const wrap = el('div', 'bv-msg bv-assistant');
+		if (item.thinking) {
+			const details = el('details', 'bv-thinking');
+			details.appendChild(el('summary', undefined, 'thinking'));
+			details.appendChild(el('div', undefined, item.thinking));
+			wrap.appendChild(details);
+		}
+		const body = el('div', 'bv-text');
+		body.appendChild(renderMarkdown(item.text));
+		wrap.appendChild(body);
+		return wrap;
+	}
+	if (item.kind === 'tool') return renderTool(item);
+	if (item.kind === 'approval') return renderApproval(item);
+	return el('div', `bv-notice bv-notice-${item.level}`, item.text);
+}
+
+/** Patch a streaming assistant message in place: re-parsing its markdown is the
+ *  only work a new delta should cost, and the open/closed thinking block stays. */
+function patchAssistant(node: HTMLElement, item: Extract<Item, { kind: 'assistant' }>): void {
+	const details = node.querySelector('details.bv-thinking');
+	if (item.thinking) {
+		if (details) {
+			const body = details.querySelector('div');
+			if (body && body.textContent !== item.thinking) body.textContent = item.thinking;
+		} else {
+			const fresh = el('details', 'bv-thinking');
+			fresh.appendChild(el('summary', undefined, 'thinking'));
+			fresh.appendChild(el('div', undefined, item.thinking));
+			node.prepend(fresh);
+		}
+	} else if (details) {
+		details.remove();
+	}
+	const text = node.querySelector('.bv-text');
+	if (text) text.replaceChildren(renderMarkdown(item.text));
 }
 
 function renderTranscript(): void {
 	const box = document.getElementById('bots-messages');
 	if (!box || !state.activeId) return;
+	if (document.getElementById('bots-view')?.hidden) return;
 	const items = state.items.get(state.activeId) || [];
-	box.textContent = '';
-	let lastAssistant: HTMLElement | null = null;
-	for (const item of items) {
-		if (item.kind === 'user') {
-			const bubble = el('div', 'bv-msg bv-user');
-			bubble.textContent = item.text;
-			box.appendChild(bubble);
-			lastAssistant = null;
-		} else if (item.kind === 'assistant') {
-			const wrap = el('div', 'bv-msg bv-assistant');
-			if (item.thinking) {
-				const details = el('details', 'bv-thinking');
-				details.appendChild(el('summary', undefined, 'thinking'));
-				details.appendChild(el('div', undefined, item.thinking));
-				wrap.appendChild(details);
+	const follow = stickToBottom;
+	// A snapshot event, or a different bot, cannot be patched in place.
+	const structural =
+		items.length < renderedItems.length ||
+		items.some((item, index) => renderedItems[index]?.item !== item);
+	if (structural) {
+		box.textContent = '';
+		renderedItems = items.map((item) => {
+			const node = renderItem(item);
+			box.appendChild(node);
+			return { item, snapshot: snapshotOf(item), node };
+		});
+	} else {
+		for (let index = renderedItems.length; index < items.length; index++) {
+			const item = items[index];
+			const node = renderItem(item);
+			box.appendChild(node);
+			renderedItems.push({ item, snapshot: snapshotOf(item), node });
+		}
+		for (let index = 0; index < items.length; index++) {
+			const item = items[index];
+			const entry = renderedItems[index];
+			const snapshot = snapshotOf(item);
+			if (!snapshotChanged(entry.snapshot, snapshot)) continue;
+			if (item.kind === 'assistant') {
+				patchAssistant(entry.node, item);
+			} else {
+				const node = renderItem(item);
+				entry.node.replaceWith(node);
+				entry.node = node;
 			}
-			const body = el('div', 'bv-text');
-			body.textContent = item.text;
-			wrap.appendChild(body);
-			box.appendChild(wrap);
-			lastAssistant = body;
-		} else if (item.kind === 'tool') {
-			box.appendChild(renderTool(item));
-			lastAssistant = null;
-		} else if (item.kind === 'approval') {
-			box.appendChild(renderApproval(item));
-			lastAssistant = null;
-		} else if (item.kind === 'notice') {
-			const notice = el('div', `bv-notice bv-notice-${item.level}`, item.text);
-			box.appendChild(notice);
+			entry.snapshot = snapshot;
 		}
 	}
-	if (lastAssistant) lastAssistant.scrollTop = lastAssistant.scrollHeight;
-	box.scrollTop = box.scrollHeight;
+	if (follow) box.scrollTop = box.scrollHeight;
 }
 
 function renderTool(item: ToolItem): HTMLElement {
@@ -563,6 +786,9 @@ function handleEvent(event: Record<string, unknown>): void {
 	if (type === 'snapshot') {
 		state.items.set(botId, []);
 	} else if (type === 'user') {
+		// A message we just sent: follow it to the bottom even if the reader had
+		// scrolled up while the previous turn streamed.
+		stickToBottom = true;
 		pushItem({ kind: 'user', text: String(event.text || '') });
 	} else if (type === 'status') {
 		const bot = activeBot();

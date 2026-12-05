@@ -1,0 +1,99 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { BotManager } from '../src/lib/bots/manager.js';
+import type { BotInstance } from '../src/lib/bots/types.js';
+
+type Command = Record<string, unknown>;
+
+let seq = 0;
+
+function makeInstance(status: BotInstance['status']): BotInstance {
+	const id = `input-test-${++seq}`;
+	const now = new Date().toISOString();
+	return {
+		id,
+		templateId: 'tpl-input-test',
+		title: 'input test',
+		projectPath: '/tmp/input-test',
+		workspacePath: '/tmp/input-test',
+		isolation: 'shared',
+		depth: 0,
+		runtimeMode: 'supervised',
+		projectResources: 'ignore',
+		status,
+		sessionFile: `/tmp/input-test/${id}.jsonl`,
+		createdAt: now,
+		updatedAt: now,
+	};
+}
+
+/** Stands in for the PiRpc the manager would spawn, so no process is started. */
+function attachRuntime(manager: BotManager, id: string, calls: Command[], reject?: string): void {
+	(manager as unknown as { runtimes: Map<string, unknown> }).runtimes.set(id, {
+		request: (command: Command): Promise<Record<string, unknown>> => {
+			calls.push(command);
+			if (reject && calls.length === 1) return Promise.reject(new Error(reject));
+			return Promise.resolve({ success: true });
+		},
+	});
+}
+
+describe('BotManager.input', () => {
+	let manager: BotManager;
+
+	beforeEach(() => {
+		manager = new BotManager(0);
+	});
+
+	it('steers a running bot instead of starting a second run', async () => {
+		const inst = makeInstance('running');
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		attachRuntime(manager, inst.id, calls);
+
+		await manager.input(inst.id, 'look at the other file');
+
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toMatchObject({ type: 'prompt', message: 'look at the other file', streamingBehavior: 'steer' });
+	});
+
+	it('does not queue when the bot is idle', async () => {
+		const inst = makeInstance('completed');
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		attachRuntime(manager, inst.id, calls);
+
+		await manager.input(inst.id, 'start again');
+
+		expect(calls[0].streamingBehavior).toBeUndefined();
+	});
+
+	it('honours an explicit follow-up', async () => {
+		const inst = makeInstance('running');
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		attachRuntime(manager, inst.id, calls);
+
+		await manager.input(inst.id, 'after you finish', 'follow_up');
+
+		expect(calls[0]).toMatchObject({ streamingBehavior: 'followUp' });
+	});
+
+	it('retries as steering when Pi reports the run is already streaming', async () => {
+		// The stored status lagged behind the agent, so the first prompt carried no
+		// streamingBehavior and Pi rejected it.
+		const inst = makeInstance('completed');
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		attachRuntime(
+			manager,
+			inst.id,
+			calls,
+			'Agent is already processing. Specify streamingBehavior (\'steer\' or \'followUp\') to queue the message.',
+		);
+
+		await manager.input(inst.id, 'steer me');
+
+		expect(calls).toHaveLength(2);
+		expect(calls[1]).toMatchObject({ message: 'steer me', streamingBehavior: 'steer' });
+	});
+});
