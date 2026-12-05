@@ -256,34 +256,48 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .session-group-header:hover .sg-add-bot { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
   @media (hover: none) { .session-group-header .sg-add-bot { opacity: 0.85; } }
-  .bv-mode { position: relative; }
+  .bv-mode { position: relative; display: inline-flex; }
   .bv-mode-btn {
-    display: inline-flex; align-items: center; gap: 4px;
-    background: var(--page-bg); color: var(--page-fg);
-    border: 1px solid var(--panel-border); border-radius: 7px;
-    font-size: 11px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; padding: 0; flex: 0 0 auto;
+    background: var(--page-bg); color: var(--panel-muted);
+    border: 1px solid var(--panel-border); border-radius: 8px;
+    cursor: pointer; touch-action: manipulation;
+    transition: color 0.15s, border-color 0.15s, background 0.15s;
   }
   .bv-mode-btn:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  .bv-mode-btn[aria-expanded="true"] { border-color: var(--panel-accent); color: var(--panel-accent); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  /* The shield glyph carries the mode: plain = supervised, arrow = delegated,
+     exclamation = everyone runs unattended. */
+  .bv-mode-btn[data-mode="parent-supervised"] { color: var(--panel-accent); }
+  .bv-mode-btn[data-mode="full-access"] { color: #e0a23c; border-color: color-mix(in srgb, #e0a23c 45%, var(--panel-border)); }
   .bv-mode-menu {
-    position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
-    width: 300px; background: var(--panel-bg); border: 1px solid var(--panel-border);
-    border-radius: 9px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
+    width: 320px; background: var(--panel-bg); border: 1px solid var(--panel-border);
+    border-radius: 10px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.35);
   }
   .bv-mode-menu[hidden] { display: none; }
   .bv-mode-menu button {
-    display: flex; flex-direction: column; gap: 2px; text-align: left;
-    background: none; border: none; border-radius: 7px; padding: 7px 9px;
-    color: var(--page-fg); cursor: pointer; font: inherit;
+    display: grid; grid-template-columns: 18px minmax(0, 1fr) 14px;
+    align-items: start; gap: 8px;
+    text-align: left; background: none; border: none; border-radius: 8px; padding: 8px 9px;
+    color: var(--page-fg); cursor: pointer; font: inherit; touch-action: manipulation;
   }
-  .bv-mode-menu button:hover { background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
-  .bv-mode-menu button.active { background: color-mix(in srgb, var(--panel-accent) 14%, transparent); }
+  .bv-mode-menu button:hover { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); }
+  .bv-mode-menu button.active { background: color-mix(in srgb, var(--panel-accent) 12%, transparent); }
+  .bv-mode-row-icon { color: var(--panel-muted); padding-top: 1px; }
+  .bv-mode-row-icon svg { display: block; }
+  .bv-mode-menu button.active .bv-mode-row-icon { color: var(--panel-accent); }
+  .bv-mode-menu button[data-mode="full-access"] .bv-mode-row-icon { color: #e0a23c; }
+  .bv-mode-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
   .bv-mode-menu b { font-size: 12px; font-weight: 600; }
-  .bv-mode-menu span { font-size: 11px; color: var(--panel-muted); line-height: 1.4; }
-  .bv-actions .bv-mode-select {
-    background: var(--page-bg); color: var(--page-fg);
-    border: 1px solid var(--panel-border); border-radius: 7px;
-    font-size: 11px; padding: 4px 6px; max-width: 160px;
+  .bv-mode-menu .bv-mode-row-text span { font-size: 11px; color: var(--panel-muted); line-height: 1.45; }
+  .bv-mode-row-check { color: var(--panel-accent); visibility: hidden; padding-top: 2px; }
+  .bv-mode-menu button.active .bv-mode-row-check { visibility: visible; }
+  .bv-actions .btn {
+    height: 28px; min-height: 28px; padding: 0 10px;
+    font-size: 11.5px; border-radius: 8px;
   }
   .bv-actions .btn[hidden] { display: none; }
 
@@ -785,8 +799,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .bv-title-text { font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-status { font-size: 11px; color: var(--panel-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bv-actions { display: flex; gap: 6px; flex-shrink: 0; }
-  .bv-actions .btn { padding: 4px 10px; font-size: 11px; }
+  .bv-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
 
   .bots-messages {
     flex: 1; overflow-y: auto; padding: 14px 16px;
@@ -955,8 +968,13 @@ export function renderShell(cfg: ShellConfig): string {
     .bots-view-head { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; }
     .bv-title { flex: 1 1 100%; }
     .bv-status { display: none; }
-    .bv-actions { flex: 1 1 100%; display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
-    .bv-actions .btn, .bv-actions .bv-mode-btn { flex: 0 0 auto; padding: 5px 9px; font-size: 11px; }
+    .bv-actions { flex: 1 1 100%; display: flex; gap: 6px; align-items: center; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
+    /* Same height for every control in the row; the mode chip is an icon, so it
+       is a square, not a shorter box next to the text buttons. */
+    .bv-actions .btn, .bv-actions .bv-mode-btn { flex: 0 0 auto; height: 32px; min-height: 32px; }
+    .bv-actions .btn { padding: 0 11px; font-size: 11.5px; }
+    .bv-actions .bv-mode-btn { width: 32px; padding: 0; }
+    .bv-actions .bv-mode-btn svg { width: 16px; height: 16px; }
     .bv-mode-menu { position: fixed; left: 10px; right: 10px; top: auto; bottom: 10px; width: auto; max-height: 60vh; overflow-y: auto; }
     .bots-messages { padding: 10px; }
     .bv-msg { max-width: 100%; }

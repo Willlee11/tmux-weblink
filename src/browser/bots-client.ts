@@ -62,7 +62,7 @@ type Item =
 	| { kind: 'approval'; approval: Approval; decided?: 'allowed' | 'denied' }
 	| { kind: 'notice'; level: string; text: string };
 
-import { icon } from '../lib/icons.js';
+import { icon, type IconName } from '../lib/icons.js';
 import { createMarkdownRenderer } from './markdown.js';
 
 /** Assistant and user messages are markdown; tool output stays preformatted. */
@@ -261,10 +261,12 @@ function buildView(): void {
 	const modeBtn = el('button', 'bv-mode-btn');
 	modeBtn.id = 'bv-mode-btn';
 	modeBtn.type = 'button';
-	modeBtn.title = '审批模式（点开看说明）';
-	modeBtn.innerHTML = `<span id="bv-mode-label"></span>${icon('chevron-down', 'width="12" height="12"')}`;
+	modeBtn.setAttribute('aria-haspopup', 'menu');
+	modeBtn.setAttribute('aria-expanded', 'false');
+	setModeButton(modeBtn, 'supervised');
 	const modeMenu = el('div', 'bv-mode-menu');
 	modeMenu.id = 'bv-mode-menu';
+	modeMenu.setAttribute('role', 'menu');
 	modeMenu.hidden = true;
 	for (const [value, short, desc] of [
 		['supervised', '默认', '只读工具（read/grep/find/ls）直接放行；bash、edit、write、扩展/MCP 工具会问你'],
@@ -273,20 +275,28 @@ function buildView(): void {
 	] as const) {
 		const item = el('button');
 		item.dataset.mode = value;
-		item.innerHTML = `<b>${short}</b><span>${desc}</span>`;
+		item.setAttribute('role', 'menuitemradio');
+		item.innerHTML =
+			`<span class="bv-mode-row-icon">${icon(MODE_ICON[value], 'width="14" height="14"')}</span>` +
+			`<span class="bv-mode-row-text"><b>${short}</b><span>${desc}</span></span>` +
+			`<span class="bv-mode-row-check">${icon('check', 'width="13" height="13"')}</span>`;
 		item.onclick = () => {
-			modeMenu.hidden = true;
+			setModeMenuOpen(false);
 			void setApprovalMode(value);
 		};
 		modeMenu.appendChild(item);
 	}
+	const setModeMenuOpen = (open: boolean): void => {
+		modeMenu.hidden = !open;
+		modeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+	};
 	modeBtn.onclick = (event) => {
 		event.stopPropagation();
-		modeMenu.hidden = !modeMenu.hidden;
+		setModeMenuOpen(modeMenu.hidden);
 	};
 	modeWrap.append(modeBtn, modeMenu);
 	document.addEventListener('click', (event) => {
-		if (!modeWrap.contains(event.target as Node)) modeMenu.hidden = true;
+		if (!modeWrap.contains(event.target as Node)) setModeMenuOpen(false);
 	});
 	const allowAll = el('button', 'btn', 'Allow all');
 	allowAll.id = 'bv-allow-all';
@@ -321,11 +331,9 @@ function buildView(): void {
 			void refresh(true);
 		});
 	};
-	const close = el('button', 'btn');
-	close.innerHTML = icon('close', 'width="14" height="14"');
-	close.title = 'Close bot view';
-	close.onclick = () => closeBot();
-	actions.append(modeWrap, allowAll, inbox, resume, stop, del, close);
+	// No close button: the brand in the app header already returns to the session
+	// list (and picking a session, or opening a file, leaves the chat view).
+	actions.append(modeWrap, allowAll, inbox, resume, stop, del);
 	head.append(titleWrap, actions);
 
 	const messages = el('div', 'bots-messages');
@@ -540,10 +548,12 @@ function updateHeader(): void {
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
 	if (title) title.textContent = bot.title;
 	if (status) status.textContent = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
-	const modeLabel = document.getElementById('bv-mode-label');
-	if (modeLabel && bot.runtimeMode) modeLabel.textContent = MODE_SHORT[bot.runtimeMode] || bot.runtimeMode;
+	const modeButton = document.getElementById('bv-mode-btn') as HTMLButtonElement | null;
+	if (modeButton) setModeButton(modeButton, bot.runtimeMode || 'supervised');
 	for (const item of document.querySelectorAll('#bv-mode-menu button')) {
-		item.classList.toggle('active', (item as HTMLElement).dataset.mode === bot.runtimeMode);
+		const active = (item as HTMLElement).dataset.mode === bot.runtimeMode;
+		item.classList.toggle('active', active);
+		item.setAttribute('aria-checked', active ? 'true' : 'false');
 	}
 	const allowAll = document.getElementById('bv-allow-all') as HTMLButtonElement | null;
 	const pending = state.approvals.filter((a) => a.botId === bot.id).length;
@@ -555,6 +565,17 @@ function updateHeader(): void {
 }
 
 const MODE_SHORT: Record<string, string> = { supervised: '默认', 'parent-supervised': '监管', 'full-access': '全放行' };
+const MODE_ICON: Record<string, IconName> = { supervised: 'shield', 'parent-supervised': 'shield-up', 'full-access': 'shield-alert' };
+
+/** One icon carries the mode; the label lives in the tooltip and aria-label. */
+function setModeButton(button: HTMLButtonElement, mode: string): void {
+	const iconName = MODE_ICON[mode] ?? 'shield';
+	button.dataset.mode = mode;
+	button.innerHTML = icon(iconName, 'width="15" height="15"');
+	const label = `审批模式：${MODE_SHORT[mode] ?? mode}`;
+	button.title = `${label}（点开可切换）`;
+	button.setAttribute('aria-label', label);
+}
 
 async function setApprovalMode(mode: string): Promise<void> {
 	if (!state.activeId) return;
@@ -1329,6 +1350,15 @@ export function initBots(): void {
 		},
 		true,
 	);
+	// The header has no close button: switching to Files (or opening a file) is
+	// the other way out of the chat view, next to picking a session.
+	document.addEventListener('click', (event) => {
+		const target = event.target as HTMLElement | null;
+		if (!target || !state.activeId) return;
+		if (target.closest('#mode-files') || target.closest('.file-tree-item') || target.closest('.file-roots-list li')) {
+			closeBot();
+		}
+	});
 	void refresh(true);
 	state.pollTimer = window.setInterval(() => {
 		if (!document.hidden) void refresh();
