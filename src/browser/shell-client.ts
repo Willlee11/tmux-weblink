@@ -115,7 +115,11 @@ async function renderSessionList() {
 		const data = await res.json();
 		// The sidebar is polled every 10s; rebuilding the whole list on every
 		// poll causes a visible flicker, so skip re-rendering when nothing changed.
-		const payload = JSON.stringify({ recent: data.recent, agents: data.agents, tombstones: data.tombstones });
+		// Bots share the folder groups, so their state is part of the signature.
+		const bots = (((window as any).__botsSnapshot || []) as { id: string; title: string; status: string; projectPath: string }[]).map(
+			(bot) => [bot.id, bot.title, bot.status, bot.projectPath],
+		);
+		const payload = JSON.stringify({ recent: data.recent, agents: data.agents, tombstones: data.tombstones, bots });
 		if (payload === lastSidebarPayload) return;
 		lastSidebarPayload = payload;
 		renderSidebarPayload(data);
@@ -172,12 +176,44 @@ function sessionGroupLabel(path: string, allPaths: string[], home?: string): str
 
 // Local sessions clustered by working directory: one header per path (showing
 // only the short tail, full path in the title) with plain session-name rows.
+type SidebarBot = { id: string; title: string; projectPath: string; status: string };
+
+function sidebarBotRow(bot: SidebarBot): HTMLElement {
+	const row = document.createElement('div');
+	row.className = 'session-item bot-item';
+	row.setAttribute('data-bot-id', bot.id);
+	row.title = `Bot · ${bot.projectPath}`;
+	const color =
+		bot.status === 'running'
+			? 'var(--panel-success)'
+			: bot.status === 'waiting_approval' || bot.status === 'waiting_input'
+				? '#e0a23c'
+				: bot.status === 'failed'
+					? 'var(--panel-danger, #e5534b)'
+					: 'var(--panel-muted)';
+	row.innerHTML = `<svg class="bot-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M11 2h2v3h2a3 3 0 0 1 3 3v1h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1v1a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-1H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h1V8a3 3 0 0 1 3-3h2V2zm-2 6v1h6V8H9zm-2 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span>${escHtml(bot.title)}</span><span class="bot-status-dot" style="background:${color}"></span>`;
+	row.addEventListener('click', (event) => {
+		event.stopPropagation();
+		(window as any).__openBot?.(bot.id);
+	});
+	return row;
+}
+
 function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; path?: string }[], home?: string, agentId?: string, online = true) {
 	const groups = new Map<string, { name: string; attached?: boolean }[]>();
 	for (const s of sessions) {
 		const p = s.path || '';
 		if (!groups.has(p)) groups.set(p, []);
 		groups.get(p)!.push(s);
+	}
+	// Bots live in the same folders as sessions; a folder with only bots still
+	// needs a group, so merge their paths in before rendering.
+	const bots: SidebarBot[] = agentId ? [] : (((window as any).__botsSnapshot || []) as SidebarBot[]);
+	const botsByPath = new Map<string, SidebarBot[]>();
+	for (const bot of bots) {
+		if (!groups.has(bot.projectPath)) groups.set(bot.projectPath, []);
+		if (!botsByPath.has(bot.projectPath)) botsByPath.set(bot.projectPath, []);
+		botsByPath.get(bot.projectPath)!.push(bot);
 	}
 	const allPaths = [...groups.keys()];
 	const collapsed = loadCollapsedGroups();
@@ -188,6 +224,17 @@ function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; 
 		header.className = 'session-group-header' + (isCollapsed ? ' collapsed' : '');
 		header.title = path || 'No working directory';
 		header.innerHTML = `<span class="sg-folder">&#128193;</span><span class="sg-label">${escHtml(label)}</span>`;
+		if (!agentId && path) {
+			const addBot = document.createElement('button');
+			addBot.className = 'sg-add-bot';
+			addBot.textContent = '+';
+			addBot.title = `New bot in ${path}`;
+			addBot.addEventListener('click', (event) => {
+				event.stopPropagation();
+				void openBotCreator(path);
+			});
+			header.appendChild(addBot);
+		}
 		header.addEventListener('click', () => {
 			const set = loadCollapsedGroups();
 			const body = header.nextElementSibling as HTMLElement | null;
@@ -207,6 +254,7 @@ function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; 
 		for (const s of list) {
 			body.appendChild(agentId ? makeAgentSessionItem(s, agentId, online) : makeLocalSessionItem(s, path));
 		}
+		for (const bot of botsByPath.get(path) || []) body.appendChild(sidebarBotRow(bot));
 		sidebarContent.appendChild(header);
 		sidebarContent.appendChild(body);
 	}

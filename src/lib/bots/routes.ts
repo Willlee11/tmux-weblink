@@ -177,12 +177,12 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	app.post('/api/bots/approvals', anyAuth, (c) => c.json(manager.listApprovals()));
 
 	app.post('/api/bots/approve', anyAuth, async (c) => {
-		const body = await c.req.json().catch(() => ({})) as { botId?: string; requestId?: string; allow?: boolean; reason?: string };
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; requestId?: string; allow?: boolean; always?: boolean; reason?: string };
 		if (!body.botId || !body.requestId) return c.json({ error: 'botId and requestId are required' }, 400);
 		const by = c.req.header('x-bots-token') === manager.token ? 'parent-bot' : 'human';
 		if (by === 'parent-bot' && !body.reason) return c.json({ error: 'a reason is required when a bot approves' }, 400);
 		try {
-			return c.json(manager.respondApproval(body.botId, body.requestId, body.allow === true, body.reason, by));
+			return c.json(manager.respondApproval(body.botId, body.requestId, body.allow === true, body.reason, by, body.always === true));
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
@@ -231,10 +231,34 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	});
 
 	app.post('/api/bots/:id/approve', userOnly(), async (c) => {
-		const body = await c.req.json().catch(() => ({})) as { requestId?: string; allow?: boolean; reason?: string };
+		const body = await c.req.json().catch(() => ({})) as { requestId?: string; allow?: boolean; always?: boolean; reason?: string };
 		if (!body.requestId) return c.json({ error: 'requestId is required' }, 400);
 		try {
-			return c.json(manager.respondApproval(c.req.param('id'), body.requestId, body.allow === true, body.reason, 'human'));
+			return c.json(manager.respondApproval(c.req.param('id'), body.requestId, body.allow === true, body.reason, 'human', body.always === true));
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/mode', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { mode?: string };
+		const mode = body.mode;
+		if (mode !== 'supervised' && mode !== 'auto-accept-edits' && mode !== 'full-access') {
+			return c.json({ error: 'mode must be supervised, auto-accept-edits or full-access' }, 400);
+		}
+		try {
+			manager.setRuntimeMode(c.req.param('id'), mode);
+			return c.json({ ok: true, mode });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/allowed-tools', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { tool?: string };
+		if (!body.tool) return c.json({ error: 'tool is required' }, 400);
+		try {
+			return c.json({ tools: manager.allowTool(c.req.param('id'), body.tool) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}

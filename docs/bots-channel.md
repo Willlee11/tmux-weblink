@@ -373,6 +373,11 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 3. 点击 bot 进入对话：流式文本、思考过程、工具卡片（可展开参数与输出）、审批卡片
 4. 顶部 **Needs you** 汇总所有 bot 的待审批请求；也支持批量处理
 5. 回合结束后 bot 进程可能退出，**再发消息会自动用同一 session 恢复**（无需手动 Resume）
+6. 侧边栏把 **bot 和 tmux session 放在同一个文件夹分组里**：bot 用蓝色机器人图标 + 状态点区分，分组标题的 `+` 直接在该目录建 bot
+7. 审批控制（bot 视图右上角）：
+   - **模式下拉**：`Approve every tool` / `Auto-accept edits` / `No approvals` —— 立即生效（审批扩展每次调用读取 `<agent>/.runtime-mode`，不重启会话）
+   - **Allow all (n)**：一键批准该 bot 当前所有待审批
+   - 单张审批卡上的 **Always allow <tool>**：把该工具加入 `<agent>/.allowed-tools`，以后不再询问
 
 环境变量：
 

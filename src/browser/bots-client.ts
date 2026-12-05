@@ -144,40 +144,9 @@ let sidebarList: HTMLElement | null = null;
 let inboxBadge: HTMLElement | null = null;
 
 function renderSidebar(): void {
-	if (!sidebarList) return;
-	sidebarList.textContent = '';
-	const groups = new Map<string, Bot[]>();
-	for (const bot of state.bots) {
-		if (bot.parentBotId) continue; // children are shown under their parent
-		const key = bot.projectPath;
-		if (!groups.has(key)) groups.set(key, []);
-		groups.get(key)!.push(bot);
-	}
-	if (groups.size === 0) {
-		sidebarList.appendChild(el('div', 'bots-empty', 'No bots yet'));
-	}
-	for (const [project, bots] of groups) {
-		const group = el('div', 'bots-group');
-		const label = el('div', 'bots-group-label', project.replace(/^.*\//, '') || project);
-		label.title = project;
-		const addHere = el('button', 'bots-icon-btn bots-group-add', '+');
-		addHere.title = `New bot in ${project}`;
-		addHere.onclick = (event) => {
-			event.stopPropagation();
-			void openNewBotForPath(project);
-		};
-		label.appendChild(addHere);
-		group.appendChild(label);
-		for (const bot of bots) {
-			group.appendChild(botRow(bot));
-			for (const child of state.bots.filter((b) => b.parentBotId === bot.id)) {
-				const row = botRow(child);
-				row.classList.add('bots-row-child');
-				group.appendChild(row);
-			}
-		}
-		sidebarList.appendChild(group);
-	}
+	// Bot rows are rendered inside the session folder groups (see shell-client),
+	// so this section is only a toolbar + needs-you badge.
+	if (sidebarList) sidebarList.textContent = '';
 	const pending = state.approvals.length;
 	if (inboxBadge) {
 		inboxBadge.hidden = pending === 0;
@@ -185,6 +154,8 @@ function renderSidebar(): void {
 	}
 	const count = document.getElementById('bv-inbox-count');
 	if (count) count.textContent = pending ? `(${pending})` : '';
+	(window as any).__botsSnapshot = state.bots;
+	(window as any).__refreshSidebar?.();
 }
 
 function botRow(bot: Bot): HTMLElement {
@@ -215,6 +186,37 @@ function buildView(): void {
 	status.id = 'bv-status';
 	titleWrap.append(dot, title, status);
 	const actions = el('div', 'bv-actions');
+	const modeSelect = el('select', 'bv-mode-select');
+	modeSelect.id = 'bv-mode';
+	modeSelect.title = 'Approval mode for this bot';
+	for (const [value, label] of [
+		['supervised', 'Approve every tool'],
+		['auto-accept-edits', 'Auto-accept edits'],
+		['full-access', 'No approvals'],
+	] as const) {
+		modeSelect.appendChild(new Option(label, value));
+	}
+	modeSelect.onchange = () => {
+		if (!state.activeId) return;
+		void api(`/api/bots/${state.activeId}/mode`, { method: 'POST', body: JSON.stringify({ mode: modeSelect.value }) })
+			.then(() => pushItem({ kind: 'notice', level: 'info', text: `Approval mode: ${modeSelect.value}` }))
+			.catch((error) => pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) }));
+	};
+	const allowAll = el('button', 'btn', 'Allow all');
+	allowAll.id = 'bv-allow-all';
+	allowAll.title = 'Approve every pending request for this bot';
+	allowAll.onclick = () => {
+		if (!state.activeId) return;
+		const pending = state.approvals.filter((a) => a.botId === state.activeId);
+		void Promise.all(
+			pending.map((a) =>
+				api(`/api/bots/${a.botId}/approve`, {
+					method: 'POST',
+					body: JSON.stringify({ requestId: a.id, allow: true }),
+				}),
+			),
+		).finally(() => void refresh(true));
+	};
 	const inbox = el('button', 'btn', 'Needs you ');
 	const inboxCount = el('span');
 	inboxCount.id = 'bv-inbox-count';
@@ -235,7 +237,7 @@ function buildView(): void {
 	};
 	const close = el('button', 'btn', '✕');
 	close.onclick = () => closeBot();
-	actions.append(inbox, resume, stop, del, close);
+	actions.append(modeSelect, allowAll, inbox, resume, stop, del, close);
 	head.append(titleWrap, actions);
 
 	const messages = el('div', 'bots-messages');
@@ -344,6 +346,14 @@ function updateHeader(): void {
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
 	if (title) title.textContent = bot.title;
 	if (status) status.textContent = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
+	const modeSelect = document.getElementById('bv-mode') as HTMLSelectElement | null;
+	if (modeSelect && bot.runtimeMode) modeSelect.value = bot.runtimeMode;
+	const allowAll = document.getElementById('bv-allow-all') as HTMLButtonElement | null;
+	const pending = state.approvals.filter((a) => a.botId === bot.id).length;
+	if (allowAll) {
+		allowAll.hidden = pending === 0;
+		allowAll.textContent = `Allow all (${pending})`;
+	}
 	if (dot) dot.style.background = statusColor(bot.status);
 }
 
@@ -441,12 +451,14 @@ function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement 
 	reason.placeholder = 'reason (optional)';
 	const actions = el('div', 'bv-approval-actions');
 	const allow = el('button', 'btn primary', 'Allow');
+	const always = el('button', 'btn', approval.method === 'confirm' && /^Allow (.+?)\?$/.test(approval.title) ? `Always allow ${/^Allow (.+?)\?$/.exec(approval.title)?.[1]}` : 'Always allow');
+	always.hidden = approval.method !== 'confirm';
 	const deny = el('button', 'btn danger', 'Deny');
-	const decide = async (value: boolean): Promise<void> => {
+	const decide = async (value: boolean, remember = false): Promise<void> => {
 		try {
 			await api(`/api/bots/${approval.botId}/approve`, {
 				method: 'POST',
-				body: JSON.stringify({ requestId: approval.id, allow: value, reason: reason.value || undefined }),
+				body: JSON.stringify({ requestId: approval.id, allow: value, always: remember, reason: reason.value || undefined }),
 			});
 			item.decided = value ? 'allowed' : 'denied';
 			scheduleRender();
@@ -456,8 +468,9 @@ function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement 
 		}
 	};
 	allow.onclick = () => void decide(true);
+	always.onclick = () => void decide(true, true);
 	deny.onclick = () => void decide(false);
-	actions.append(reason, allow, deny);
+	actions.append(reason, allow, always, deny);
 	card.appendChild(actions);
 	return card;
 }
@@ -987,6 +1000,7 @@ export function initBots(): void {
 	sidebarList = sidebar.list;
 	inboxBadge = sidebar.badge;
 	buildView();
+	(window as any).__openBot = openBot;
 	// Clicking a terminal session leaves the bots view.
 	document.addEventListener(
 		'click',

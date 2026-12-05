@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { WebSocket } from 'ws';
@@ -305,13 +305,16 @@ export class BotManager {
 		// Pi can surface the same request twice (retry/handshake); keep one entry.
 		const existing = requestId ? this.approvals.get(botId)?.get(requestId) : undefined;
 		if (existing && existing.state === 'pending') return;
+		const title = String(raw.title || 'Approval required');
+		const toolMatch = /^Allow (.+?)\?$/.exec(title);
 		const approval: Approval = {
 			id: String(raw.id || ''),
 			botId,
 			botTitle: inst?.title || botId,
 			kind: method === 'confirm' ? 'tool' : 'question',
 			method: method as Approval['method'],
-			title: String(raw.title || 'Approval required'),
+			title,
+			toolName: toolMatch ? toolMatch[1] : undefined,
 			message: typeof raw.message === 'string' ? raw.message : undefined,
 			options: Array.isArray(raw.options) ? raw.options.map(String) : undefined,
 			state: 'pending',
@@ -323,7 +326,46 @@ export class BotManager {
 		this.emit(botId, { type: 'approval', approval, at });
 	}
 
-	respondApproval(botId: string, requestId: string, allow: boolean, reason?: string, by: 'human' | 'parent-bot' = 'human'): Approval {
+	/** Append a tool to the bot's "always allow" list (no restart needed). */
+	allowTool(botId: string, toolName: string): string[] {
+		const inst = this.store.getInstance(botId);
+		if (!inst) throw new Error('bot not found');
+		const file = path.join(this.store.agentDir(botId), '.allowed-tools');
+		let list: string[] = [];
+		try {
+			list = JSON.parse(readFileSync(file, 'utf8'));
+			if (!Array.isArray(list)) list = [];
+		} catch {
+			list = [];
+		}
+		if (!list.includes(toolName)) list.push(toolName);
+		mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+		writeFileSync(file, `${JSON.stringify(list)}\n`, { mode: 0o600 });
+		return list;
+	}
+
+	allowedTools(botId: string): string[] {
+		try {
+			const list = JSON.parse(readFileSync(path.join(this.store.agentDir(botId), '.allowed-tools'), 'utf8'));
+			return Array.isArray(list) ? list.map(String) : [];
+		} catch {
+			return [];
+		}
+	}
+
+	/** Switch the approval mode instantly (the extension reads the file per tool call). */
+	setRuntimeMode(botId: string, mode: BotInstance['runtimeMode']): void {
+		const inst = this.store.getInstance(botId);
+		if (!inst) throw new Error('bot not found');
+		inst.runtimeMode = mode;
+		this.store.saveInstance(inst);
+		const file = path.join(this.store.agentDir(botId), '.runtime-mode');
+		mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+		writeFileSync(file, `${mode}\n`, { mode: 0o600 });
+		this.emit(botId, { type: 'notice', level: 'info', text: `Approval mode: ${mode}`, at: new Date().toISOString() });
+	}
+
+	respondApproval(botId: string, requestId: string, allow: boolean, reason?: string, by: 'human' | 'parent-bot' = 'human', always = false): Approval {
 		const approval = this.approvals.get(botId)?.get(requestId);
 		if (!approval) throw new Error('approval not found');
 		const rpc = this.runtimes.get(botId);
@@ -334,6 +376,7 @@ export class BotManager {
 		else if (allow) response.value = reason || '';
 		else response.cancelled = true;
 		rpc.send(response);
+		if (allow && always && approval.toolName) this.allowTool(botId, approval.toolName);
 		approval.state = allow ? 'allowed' : 'denied';
 		approval.decidedBy = by;
 		approval.reason = reason;

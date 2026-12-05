@@ -77,6 +77,7 @@ export type Approval = {
 	kind: ApprovalKind;
 	method: 'confirm' | 'select' | 'input' | 'editor';
 	title: string;
+	toolName?: string;
 	message?: string;
 	options?: string[];
 	state: 'pending' | 'allowed' | 'denied' | 'cancelled';

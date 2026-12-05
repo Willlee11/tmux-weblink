@@ -228,6 +228,25 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-create-bot { color: var(--panel-accent); font-size: var(--text-xs); gap: 6px; }
   .file-tree-bot-plus { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 5px; font-size: 12px; line-height: 1; }
 
+  /* Bots merged into session groups */
+  .session-item.bot-item .bot-icon { width: 15px; height: 15px; flex-shrink: 0; fill: var(--panel-accent); opacity: 0.85; }
+  .session-item.bot-item { border-left: 2px solid color-mix(in srgb, var(--panel-accent) 45%, transparent); }
+  .session-item.bot-item .bot-status-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .session-group-header .sg-add-bot {
+    margin-left: auto; width: 18px; height: 18px; line-height: 1;
+    border: 1px solid var(--panel-border); border-radius: 5px;
+    background: transparent; color: var(--panel-muted); font-size: 12px; cursor: pointer;
+    opacity: 0.5;
+  }
+  .session-group-header:hover .sg-add-bot { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
+  @media (hover: none) { .session-group-header .sg-add-bot { opacity: 0.85; } }
+  .bv-actions .bv-mode-select {
+    background: var(--page-bg); color: var(--page-fg);
+    border: 1px solid var(--panel-border); border-radius: 7px;
+    font-size: 11px; padding: 4px 6px; max-width: 160px;
+  }
+  .bv-actions .btn[hidden] { display: none; }
+
   /* ── Git status indicators ── */
   .git-branch-badge {
     display: flex; align-items: center; gap: 6px;
