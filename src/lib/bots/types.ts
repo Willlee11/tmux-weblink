@@ -1,4 +1,4 @@
-export type RuntimeMode = 'supervised' | 'auto-accept-edits' | 'full-access';
+export type RuntimeMode = 'supervised' | 'parent-supervised' | 'full-access' | 'auto-accept-edits';
 
 export type ProjectResources = 'ignore' | 'inherit';
 
@@ -81,6 +81,8 @@ export type Approval = {
 	message?: string;
 	options?: string[];
 	state: 'pending' | 'allowed' | 'denied' | 'cancelled';
+	/** Set when the request was forwarded to the parent bot for a decision. */
+	escalatedTo?: string;
 	decidedBy?: 'human' | 'parent-bot';
 	reason?: string;
 	createdAt: string;

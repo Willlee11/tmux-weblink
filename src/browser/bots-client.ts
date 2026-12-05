@@ -190,9 +190,9 @@ function buildView(): void {
 	modeSelect.id = 'bv-mode';
 	modeSelect.title = 'Approval mode for this bot';
 	for (const [value, label] of [
-		['supervised', 'Approve every tool'],
-		['auto-accept-edits', 'Auto-accept edits'],
-		['full-access', 'No approvals'],
+		['supervised', '默认：只读自动，其余问我'],
+		['parent-supervised', 'Super agent 监管：交给上级 bot'],
+		['full-access', 'Full access：全部放行'],
 	] as const) {
 		modeSelect.appendChild(new Option(label, value));
 	}
@@ -676,13 +676,22 @@ async function openTemplates(): Promise<void> {
 		row.appendChild(el('span', 'bv-template-desc', template.manifest.description || ''));
 		const edit = el('button', 'btn', 'Edit');
 		edit.onclick = () => renderTemplateForm(body, catalog, template);
+		const copy = el('button', 'btn', 'Copy');
+		copy.title = 'Duplicate this template';
+		copy.onclick = () => {
+			const clone = JSON.parse(JSON.stringify(template.manifest));
+			clone.name = `${template.manifest.name} copy`;
+			void api('/api/bots/templates', { method: 'POST', body: JSON.stringify({ manifest: clone }) })
+				.then(() => openTemplates())
+				.catch((error) => alert(error instanceof Error ? error.message : String(error)));
+		};
 		const del = el('button', 'btn danger', 'Delete');
 		del.onclick = () => {
 			if (!confirm(`Delete template ${template.manifest.name}?`)) return;
 			void api(`/api/bots/templates/${template.id}`, { method: 'DELETE' }).then(() => openTemplates());
 		};
 		const actions = el('span', 'bv-template-actions');
-		actions.append(edit, del);
+		actions.append(edit, copy, del);
 		row.appendChild(actions);
 		list.appendChild(row);
 	}

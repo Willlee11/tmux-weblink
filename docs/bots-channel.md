@@ -365,17 +365,22 @@ WS     /ws/bots/:id                      事件流（BotEvent）
    - 勾选 skills / extensions / prompt 模板 / 工具允许列表，填写 system prompt
    - 选择模型与 thinking 等级、审批模式（supervised / auto-accept-edits / full-access）
    - 勾选 **Super bot** 即获得编排工具（创建/停止/查询子 bot）
-2. 新建 bot 的三种入口：
-   - 侧边栏 **Bots** 分组标题右侧的 **＋**（在该项目里新建）
+2. 新建 bot 的入口（**不含** session 编辑弹窗）：
+   - 侧边栏**文件夹分组标题**右侧的 **＋**（在该目录里新建）
    - **Files** 视图里任意目录行右侧的 **＋**（直接用该目录作为项目路径，免手输）
    - Files 视图顶部的 "**+ Create bot in this folder**" 行（当前目录）
    之后选模板、确认路径、选择 `shared` 或 `worktree`
 3. 点击 bot 进入对话：流式文本、思考过程、工具卡片（可展开参数与输出）、审批卡片
 4. 顶部 **Needs you** 汇总所有 bot 的待审批请求；也支持批量处理
 5. 回合结束后 bot 进程可能退出，**再发消息会自动用同一 session 恢复**（无需手动 Resume）
-6. 侧边栏把 **bot 和 tmux session 放在同一个文件夹分组里**：bot 用蓝色机器人图标 + 状态点区分，分组标题的 `+` 直接在该目录建 bot
+6. 模板列表每行有 **Edit / Copy / Delete**：Copy 复制出一个 `<名字> copy`，改两下就是一套相似模板
+7. 侧边栏把 **bot 和 tmux session 放在同一个文件夹分组里**：bot 用蓝色机器人图标 + 状态点区分，分组标题的 `+` 直接在该目录建 bot
 7. 审批控制（bot 视图右上角）：
-   - **模式下拉**：`Approve every tool` / `Auto-accept edits` / `No approvals` —— 立即生效（审批扩展每次调用读取 `<agent>/.runtime-mode`，不重启会话）
+   - **模式下拉**（三档，含只读工具自动放行的语义）：
+     - **默认**：只读工具（read/grep/find/ls/tool_search）直接放行，其余（bash/edit/write/扩展/MCP 工具）问人
+     - **Super agent 监管**：其余工具转给上级 bot 决定（它用 `bot_approve` 带理由回答）；人仍然能看到并回答，先答先得；没有上级时回落为"默认"
+     - **Full access**：全部放行，不弹审批（包含前两档放行的一切）
+     —— 立即生效（审批扩展每次调用读取 `<agent>/.runtime-mode`，不重启会话）
    - **Allow all (n)**：一键批准该 bot 当前所有待审批
    - 单张审批卡上的 **Always allow <tool>**：把该工具加入 `<agent>/.allowed-tools`，以后不再询问
 

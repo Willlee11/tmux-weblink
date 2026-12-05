@@ -243,8 +243,8 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	app.post('/api/bots/:id/mode', userOnly(), async (c) => {
 		const body = await c.req.json().catch(() => ({})) as { mode?: string };
 		const mode = body.mode;
-		if (mode !== 'supervised' && mode !== 'auto-accept-edits' && mode !== 'full-access') {
-			return c.json({ error: 'mode must be supervised, auto-accept-edits or full-access' }, 400);
+		if (mode !== 'supervised' && mode !== 'parent-supervised' && mode !== 'full-access') {
+			return c.json({ error: 'mode must be supervised, parent-supervised or full-access' }, 400);
 		}
 		try {
 			manager.setRuntimeMode(c.req.param('id'), mode);

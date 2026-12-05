@@ -37,10 +37,17 @@ export class BotManager {
 		this.apiBase = `http://127.0.0.1:${port}/api/bots`;
 		// Bots interrupted by a hub restart are resumable from their session file.
 		for (const inst of this.store.listInstances()) {
+			let changed = false;
 			if (!TERMINAL_STATUSES.includes(inst.status) && inst.status !== 'queued') {
 				inst.status = 'stale';
-				this.store.saveInstance(inst);
+				changed = true;
 			}
+			const mode = normaliseMode(inst.runtimeMode);
+			if (mode !== inst.runtimeMode) {
+				inst.runtimeMode = mode;
+				changed = true;
+			}
+			if (changed) this.store.saveInstance(inst);
 		}
 	}
 
@@ -130,7 +137,7 @@ export class BotManager {
 			isolation,
 			parentBotId: parent?.id,
 			depth: parent ? parent.depth + 1 : 0,
-			runtimeMode: input.runtimeMode || template.manifest.permissions?.runtimeMode || 'supervised',
+			runtimeMode: normaliseMode(input.runtimeMode || template.manifest.permissions?.runtimeMode),
 			projectResources: template.manifest.projectResources || 'ignore',
 			status: 'queued',
 			sessionFile: path.join(this.store.sessionsDir(id), `${id}.jsonl`),
@@ -322,6 +329,27 @@ export class BotManager {
 		};
 		if (!this.approvals.has(botId)) this.approvals.set(botId, new Map());
 		this.approvals.get(botId)!.set(approval.id, approval);
+		// Parent supervision: hand the decision to the super bot as well. The human
+		// inbox still shows it and the first answer wins, like Orca's coordinator
+		// approvals setting.
+		if (inst && inst.runtimeMode === 'parent-supervised' && inst.parentBotId) {
+			const parent = this.store.getInstance(inst.parentBotId);
+			if (parent) {
+				approval.escalatedTo = parent.id;
+				const detail = approval.message ? approval.message.slice(0, 500) : '';
+				const note = [
+					`Child bot "${inst.title}" (${inst.id}) needs approval: ${approval.title}`,
+					detail ? `Arguments: ${detail}` : '',
+					`Decide with bot_approve({ botId: "${inst.id}", requestId: "${approval.id}", allow: true|false, reason: "..." }).`,
+					'If you do nothing the user will answer it.',
+				]
+					.filter(Boolean)
+					.join('\n');
+				void this.input(parent.id, note, 'steer').catch(() => {
+					this.emit(botId, { type: 'notice', level: 'warn', text: 'Could not reach the supervising bot; waiting for the user.', at });
+				});
+			}
+		}
 		this.setStatus(botId, 'waiting_approval');
 		this.emit(botId, { type: 'approval', approval, at });
 	}
@@ -357,11 +385,11 @@ export class BotManager {
 	setRuntimeMode(botId: string, mode: BotInstance['runtimeMode']): void {
 		const inst = this.store.getInstance(botId);
 		if (!inst) throw new Error('bot not found');
-		inst.runtimeMode = mode;
+		inst.runtimeMode = normaliseMode(mode);
 		this.store.saveInstance(inst);
 		const file = path.join(this.store.agentDir(botId), '.runtime-mode');
 		mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-		writeFileSync(file, `${mode}\n`, { mode: 0o600 });
+		writeFileSync(file, `${inst.runtimeMode}\n`, { mode: 0o600 });
 		this.emit(botId, { type: 'notice', level: 'info', text: `Approval mode: ${mode}`, at: new Date().toISOString() });
 	}
 
@@ -573,6 +601,13 @@ export class BotManager {
 		this.emit(id, { type: 'status', status, at: new Date().toISOString(), error });
 		if (TERMINAL_STATUSES.includes(status)) this.pump();
 	}
+}
+
+/** Legacy values (auto-accept-edits) fold into the default tier. */
+function normaliseMode(mode: string | undefined): BotInstance['runtimeMode'] {
+	if (mode === 'full-access') return 'full-access';
+	if (mode === 'parent-supervised') return 'parent-supervised';
+	return 'supervised';
 }
 
 function extractText(message: Record<string, unknown>): string {
