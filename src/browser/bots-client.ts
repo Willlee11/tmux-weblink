@@ -62,6 +62,8 @@ type Item =
 	| { kind: 'approval'; approval: Approval; decided?: 'allowed' | 'denied' }
 	| { kind: 'notice'; level: string; text: string };
 
+import { icon } from '../lib/icons.js';
+
 const state = {
 	catalog: null as Catalog | null,
 	templates: [] as Template[],
@@ -215,6 +217,7 @@ function buildView(): void {
 	modeBtn.id = 'bv-mode-btn';
 	modeBtn.type = 'button';
 	modeBtn.title = '审批模式（点开看说明）';
+	modeBtn.innerHTML = `<span id="bv-mode-label"></span>${icon('chevron-down', 'width="12" height="12"')}`;
 	const modeMenu = el('div', 'bv-mode-menu');
 	modeMenu.id = 'bv-mode-menu';
 	modeMenu.hidden = true;
@@ -273,7 +276,9 @@ function buildView(): void {
 			void refresh(true);
 		});
 	};
-	const close = el('button', 'btn', '✕');
+	const close = el('button', 'btn');
+	close.innerHTML = icon('close', 'width="14" height="14"');
+	close.title = 'Close bot view';
 	close.onclick = () => closeBot();
 	actions.append(modeWrap, allowAll, inbox, resume, stop, del, close);
 	head.append(titleWrap, actions);
@@ -402,8 +407,8 @@ function updateHeader(): void {
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
 	if (title) title.textContent = bot.title;
 	if (status) status.textContent = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
-	const modeBtn = document.getElementById('bv-mode-btn') as HTMLButtonElement | null;
-	if (modeBtn && bot.runtimeMode) modeBtn.textContent = `${MODE_SHORT[bot.runtimeMode] || bot.runtimeMode} ▾`;
+	const modeLabel = document.getElementById('bv-mode-label');
+	if (modeLabel && bot.runtimeMode) modeLabel.textContent = MODE_SHORT[bot.runtimeMode] || bot.runtimeMode;
 	for (const item of document.querySelectorAll('#bv-mode-menu button')) {
 		item.classList.toggle('active', (item as HTMLElement).dataset.mode === bot.runtimeMode);
 	}
@@ -700,7 +705,9 @@ function buildModal(): void {
 	const head = el('div', 'bots-modal-head');
 	const title = el('span');
 	title.id = 'bots-modal-title';
-	const close = el('button', 'btn', '✕');
+	const close = el('button', 'btn');
+	close.innerHTML = icon('close', 'width="14" height="14"');
+	close.title = 'Close';
 	close.onclick = () => closeModal();
 	head.append(title, close);
 	const body = el('div', 'bots-modal-body');
@@ -993,7 +1000,7 @@ export async function openNewBotForPath(initialPath: string): Promise<void> {
 	const body = openModal('New bot');
 	const templates = await ensureTemplates();
 	if (templates.length === 0) {
-		body.appendChild(el('div', 'bots-empty', 'Create a template first (⚙).'));
+		body.appendChild(el('div', 'bots-empty', 'No templates yet — create one with “New template”.'));
 		return;
 	}
 	const templateSelect = el('select', 'bv-input');

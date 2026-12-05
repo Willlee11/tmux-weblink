@@ -211,8 +211,10 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-info { font-size: var(--text-xs); color: var(--panel-muted); padding: 12px; line-height: 1.5; }
   .file-tree-info code { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); padding: 2px 6px; border-radius: 4px; }
 
-  .file-tree-item .file-tree-bot-btn {
+  .file-tree-item .file-tree-bot-btn,
+  .session-group-header .sg-add-bot {
     margin-left: auto; flex: 0 0 auto;
+    display: inline-flex; align-items: center; justify-content: center;
     width: 20px; height: 20px; line-height: 1;
     border: 1px solid var(--panel-border); border-radius: 6px;
     background: transparent; color: var(--panel-muted);
@@ -226,12 +228,16 @@ export function renderShell(cfg: ShellConfig): string {
   .bots-group-label:hover .bots-group-add { opacity: 1; }
 
   .file-tree-create-bot { color: var(--panel-accent); font-size: var(--text-xs); gap: 6px; }
-  .file-tree-bot-plus { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 5px; font-size: 12px; line-height: 1; }
+  .file-tree-bot-plus { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 5px; }
+  .file-tree-bot-plus svg { width: 11px; height: 11px; }
 
   /* Bots merged into session groups */
   .session-item.bot-item .bot-icon { width: 15px; height: 15px; flex-shrink: 0; fill: var(--panel-accent); opacity: 0.85; }
   .session-item.bot-item { border-left: 2px solid color-mix(in srgb, var(--panel-accent) 45%, transparent); }
   .session-item.bot-item .bot-status-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .settings-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; cursor: pointer; }
+  .settings-item-icon { display: inline-flex; color: var(--panel-muted); flex: 0 0 auto; }
+  .settings-item #bots-inbox-badge { margin-left: auto; }
   .session-group-header .sg-add-bot {
     margin-left: auto; width: 18px; height: 18px; line-height: 1;
     border: 1px solid var(--panel-border); border-radius: 5px;
@@ -242,6 +248,7 @@ export function renderShell(cfg: ShellConfig): string {
   @media (hover: none) { .session-group-header .sg-add-bot { opacity: 0.85; } }
   .bv-mode { position: relative; }
   .bv-mode-btn {
+    display: inline-flex; align-items: center; gap: 4px;
     background: var(--page-bg); color: var(--page-fg);
     border: 1px solid var(--panel-border); border-radius: 7px;
     font-size: 11px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
@@ -1025,15 +1032,16 @@ export function renderShell(cfg: ShellConfig): string {
     <input type="checkbox" id="force-narrow-toggle" />
   </label>
   <hr class="settings-divider" />
-  <button class="settings-item" id="set-bot-templates" style="cursor:pointer;background:none;border:none;width:100%;text-align:left;color:inherit;font:inherit;display:flex;align-items:center;justify-content:space-between">
+  <button class="settings-item" id="set-bot-templates">
+    <span class="settings-item-icon">${icon('layers', 'width="13" height="13"')}</span>
     <span>Bot templates</span>
-    <span style="font-size:var(--text-xs);color:var(--panel-muted)">⚙</span>
   </button>
-  <button class="settings-item" id="set-bot-new" style="cursor:pointer;background:none;border:none;width:100%;text-align:left;color:inherit;font:inherit;display:flex;align-items:center;justify-content:space-between">
+  <button class="settings-item" id="set-bot-new">
+    <span class="settings-item-icon">${icon('add', 'width="13" height="13"')}</span>
     <span>New bot</span>
-    <span style="font-size:var(--text-xs);color:var(--panel-muted)">＋</span>
   </button>
-  <button class="settings-item" id="set-bot-inbox" style="cursor:pointer;background:none;border:none;width:100%;text-align:left;color:inherit;font:inherit;display:flex;align-items:center;justify-content:space-between">
+  <button class="settings-item" id="set-bot-inbox">
+    <span class="settings-item-icon">${icon('inbox', 'width="13" height="13"')}</span>
     <span>Needs you</span>
     <span id="bots-inbox-badge" style="display:none;background:#e0a23c;color:#1b1b1b;border-radius:9px;padding:0 6px;font-size:10px;line-height:15px"></span>
   </button>

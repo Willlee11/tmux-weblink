@@ -1,5 +1,6 @@
 import { initTerminal, type TerminalInitConfig, type TerminalInstance } from './terminal-core.js';
 import { initBots, openNewBotForPath } from './bots-client.js';
+import { icon } from '../lib/icons.js';
 
 declare global {
 	interface Window {
@@ -194,7 +195,7 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 				: bot.status === 'failed'
 					? 'var(--panel-danger, #e5534b)'
 					: 'var(--panel-muted)';
-	row.innerHTML = `<svg class="bot-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M11 2h2v3h2a3 3 0 0 1 3 3v1h1a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2h-1v1a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-1H5a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2h1V8a3 3 0 0 1 3-3h2V2zm-2 6v1h6V8H9zm-2 5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm10 0a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z"/></svg><span>${escHtml(bot.title)}</span><span class="bot-status-dot" style="background:${color}"></span>`;
+	row.innerHTML = `${icon('bot', 'class="bot-icon"')}<span>${escHtml(bot.title)}</span><span class="bot-status-dot" style="background:${color}"></span>`;
 	row.addEventListener('click', (event) => {
 		event.stopPropagation();
 		(window as any).__openBot?.(bot.id);
@@ -230,7 +231,7 @@ function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; 
 		if (!agentId && path) {
 			const addBot = document.createElement('button');
 			addBot.className = 'sg-add-bot';
-			addBot.textContent = '+';
+			addBot.innerHTML = icon('add', 'width="12" height="12"');
 			addBot.title = `New bot in ${path}`;
 			addBot.addEventListener('click', (event) => {
 				event.stopPropagation();
@@ -853,7 +854,7 @@ async function openBotCreator(dirPath: string): Promise<void> {
 function addBotCreateButton(row: HTMLElement, dirPath: string): void {
 	const btn = document.createElement('button');
 	btn.className = 'file-tree-bot-btn';
-	btn.textContent = '+';
+	btn.innerHTML = icon('add', 'width="12" height="12"');
 	btn.title = `Create bot in ${dirPath}`;
 	btn.setAttribute('aria-label', `Create bot in ${dirPath}`);
 	btn.addEventListener('click', (event) => {
@@ -921,7 +922,7 @@ async function loadFileDir(dirPath: string) {
 		if (here) {
 			const createRow = document.createElement('div');
 			createRow.className = 'file-tree-item file-tree-create-bot';
-			createRow.innerHTML = '<span class="file-tree-bot-plus">+</span> Create bot in this folder';
+			createRow.innerHTML = `<span class="file-tree-bot-plus">${icon('add', 'width="11" height="11"')}</span> Create bot in this folder`;
 			createRow.title = `Create bot in ${here}`;
 			createRow.addEventListener('click', () => void openBotCreator(here));
 			sidebarContent.appendChild(createRow);
