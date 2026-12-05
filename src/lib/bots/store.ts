@@ -94,7 +94,19 @@ export class BotStore {
 		try {
 			const dir = path.join(this.templatesDir(), '.history', id);
 			mkdirSync(dir, { recursive: true, mode: 0o700 });
-			const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+			// Two edits in the same millisecond must not overwrite one another, and the
+			// counter keeps the directory in chronological order (plain "-10" would sort
+			// before "-2").
+			const base = new Date().toISOString().replace(/[:.]/g, '-');
+			let stamp = '';
+			for (let n = 1; n < 1000; n++) {
+				const candidate = `${base}-${String(n).padStart(3, '0')}`;
+				if (!existsSync(path.join(dir, `${candidate}.json`))) {
+					stamp = candidate;
+					break;
+				}
+			}
+			if (!stamp) return;
 			copyFileSync(file, path.join(dir, `${stamp}.json`));
 			const files = readdirSync(dir).sort();
 			for (const old of files.slice(0, Math.max(0, files.length - 10))) rmSync(path.join(dir, old), { force: true });

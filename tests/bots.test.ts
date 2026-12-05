@@ -137,6 +137,15 @@ describe('template durability', () => {
 		expect(store.listTemplates()).toHaveLength(0);
 	});
 
+	it('keeps a separate snapshot for edits made in the same millisecond', () => {
+		const created = store.saveTemplate({ manifest: manifest({ name: 'rapid' }) });
+		for (let i = 0; i < 5; i++) store.saveTemplate({ id: created.id, manifest: manifest({ name: `rapid-${i}` }) });
+		const history = store.listTemplateHistory(created.id);
+		expect(history).toHaveLength(5);
+		// Chronological, not lexicographic: -2 must not sort before -10.
+		expect([...history].sort()).toEqual(history);
+	});
+
 	it('exports templates plus library files and restores them', () => {
 		store.saveTemplate({ manifest: manifest({ name: 'portable' }) });
 		const libraryFile = path.join(store.root, 'library', 'prompts', 'p.md');
