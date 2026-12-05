@@ -113,6 +113,50 @@ function statusColor(status: string): string {
 	return 'var(--panel-muted)';
 }
 
+/**
+ * Pin the chat view to the visual viewport on phones.
+ *
+ * When the soft keyboard opens the layout viewport does not shrink (and iOS
+ * zooms into small font inputs), which leaves the top of the view blank and makes
+ * the pane taller than the screen after closing the keyboard. Sizing the view to
+ * visualViewport keeps it exact in both directions.
+ */
+function syncBotsViewport(): void {
+	const view = document.getElementById('bots-view');
+	if (!view) return;
+	const vv = window.visualViewport;
+	const narrow = window.matchMedia('(max-width: 640px)').matches;
+	// When the sidebar is expanded on a phone it takes the top of the column and
+	// must stay tappable, so only pin the view over the (collapsed) layout area.
+	const sidebarExpanded = !document.querySelector('.sidebar')?.classList.contains('collapsed');
+	if (state.activeId && vv && narrow && !sidebarExpanded) {
+		// Start below the fixed app header, otherwise it covers the bot toolbar.
+		const header = document.querySelector('.fixed-header') as HTMLElement | null;
+		const headerH = header ? Math.round(header.getBoundingClientRect().height) : 0;
+		view.style.position = 'fixed';
+		view.style.top = `${Math.round(vv.offsetTop) + headerH}px`;
+		view.style.left = `${Math.round(vv.offsetLeft)}px`;
+		view.style.width = `${Math.round(vv.width)}px`;
+		view.style.height = `${Math.max(120, Math.round(vv.height) - headerH)}px`;
+		view.style.right = 'auto';
+		view.style.bottom = 'auto';
+	} else {
+		view.style.position = '';
+		view.style.top = '';
+		view.style.left = '';
+		view.style.width = '';
+		view.style.height = '';
+		view.style.right = '';
+		view.style.bottom = '';
+	}
+}
+
+window.visualViewport?.addEventListener('resize', syncBotsViewport);
+window.visualViewport?.addEventListener('scroll', syncBotsViewport);
+window.addEventListener('resize', syncBotsViewport);
+// Expanding/collapsing the sidebar changes what the view may cover.
+document.addEventListener('click', () => setTimeout(syncBotsViewport, 0));
+
 // ── state publishing ───────────────────────────────────────────────────────
 function renderSidebar(): void {
 	// Bot rows live inside the session folder groups; here we only publish state
@@ -248,7 +292,10 @@ function buildView(): void {
 			void sendInput();
 		}
 	};
-	const send = el('button', 'btn primary', 'Send');
+	const send = el('button', 'btn primary');
+	send.title = 'Send';
+	send.setAttribute('aria-label', 'Send');
+	send.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 	send.onclick = () => void sendInput();
 	composer.append(input, send);
 
@@ -277,6 +324,7 @@ function withActive(fn: (id: string) => Promise<unknown>): void {
 
 function closeBot(): void {
 	state.activeId = null;
+	syncBotsViewport();
 	const view = document.getElementById('bots-view');
 	if (view) view.hidden = true;
 	try {
@@ -302,6 +350,10 @@ function closeBot(): void {
 
 async function openBot(id: string): Promise<void> {
 	state.activeId = id;
+	// Same behaviour as opening a tmux session on a phone: get the sidebar out of
+	// the way so the chat is visible straight away.
+	(window as any).__collapseSidebar?.();
+	syncBotsViewport();
 	state.items.set(id, []);
 	const view = document.getElementById('bots-view');
 	if (view) view.hidden = false;

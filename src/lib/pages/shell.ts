@@ -796,9 +796,24 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-notice-warn { color: #e0a23c; }
   .bv-notice-error { color: var(--panel-danger, #e5534b); }
 
-  .bots-composer { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--panel-border); flex-shrink: 0; align-items: flex-end; }
-  .bots-composer textarea { flex: 1; resize: none; min-height: 38px; max-height: 160px; background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 50%); color: var(--page-fg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px 10px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.45; outline: none; }
-  .bots-composer textarea:focus { border-color: var(--panel-accent); }
+  /* Same look and metrics as the terminal's mobile input row (.mk-input). */
+  .bots-composer { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--panel-border); background: var(--panel-bg); flex-shrink: 0; align-items: stretch; }
+  .bots-composer textarea {
+    flex: 1; resize: none; box-sizing: border-box;
+    min-height: 38px; max-height: 80px;
+    background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 50%);
+    color: var(--page-fg); border: 1px solid var(--panel-border);
+    border-radius: 8px; padding: 6px 10px;
+    font-family: var(--font-mono); font-size: var(--text-base); line-height: 1.4; outline: none;
+  }
+  .bots-composer textarea:focus { border-color: var(--panel-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--panel-accent) 15%, transparent); }
+  .bots-composer .btn.primary {
+    min-width: 44px; padding: 0 12px; border: none; color: white;
+    background: var(--panel-success); border-radius: 8px; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .bots-composer .btn.primary:hover { filter: brightness(1.15); }
+  .bots-composer .btn.primary:active { filter: brightness(0.85); }
 
   .bots-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; z-index: 40; }
   .bots-modal[hidden] { display: none; }
@@ -833,6 +848,19 @@ export function renderShell(cfg: ShellConfig): string {
   ${newSessionModalCSS()}
   @media (max-width: 640px) {
     .app-layout { flex-direction: column; }
+    /* Bots chat on phones: two-row header, scrollable actions, modal-style mode
+       menu, and a 16px composer so iOS does not zoom the page on focus. */
+    .bots-view-head { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; }
+    .bv-title { flex: 1 1 100%; }
+    .bv-status { display: none; }
+    .bv-actions { flex: 1 1 100%; display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
+    .bv-actions .btn, .bv-actions .bv-mode-btn { flex: 0 0 auto; padding: 5px 9px; font-size: 11px; }
+    .bv-mode-menu { position: fixed; left: 10px; right: 10px; top: auto; bottom: 10px; width: auto; max-height: 60vh; overflow-y: auto; }
+    .bots-messages { padding: 10px; }
+    .bv-msg { max-width: 100%; }
+    .bots-composer { padding: 8px 10px; gap: 6px; }
+    .bv-approval-actions { flex-wrap: wrap; }
+    .bv-reason { flex: 1 1 100%; }
     .sidebar { flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--panel-border); transition: max-height 0.2s; }
     .sidebar.collapsed .sidebar-content { display: none; }
     .sidebar.collapsed .sidebar-footer { display: none; }

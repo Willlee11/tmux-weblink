@@ -80,6 +80,9 @@ function collapseSidebar() {
 function expandSidebar() {
 	sidebar.classList.remove('collapsed');
 }
+// The bots view lives in the browsers module; opening a bot should behave like
+// opening a session and collapse the sidebar on narrow screens.
+(window as any).__collapseSidebar = collapseSidebar;
 
 document.getElementById('mode-sessions')!.addEventListener('click', () => { expandSidebar(); setMode('sessions'); });
 document.getElementById('mode-files')!.addEventListener('click', () => { expandSidebar(); setMode('files'); });
