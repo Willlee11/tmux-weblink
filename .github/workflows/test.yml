@@ -24,5 +24,7 @@ jobs:
 
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      # The github-actions reporter turns each failure into a run annotation, so a
+      # red run names the failing test without downloading the job log.
+      - run: npx vitest run --reporter=default --reporter=github-actions
       - run: npm run build
