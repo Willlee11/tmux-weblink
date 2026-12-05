@@ -205,7 +205,7 @@ function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; 
 		const body = document.createElement('div');
 		body.className = 'session-group-body' + (isCollapsed ? ' collapsed' : '');
 		for (const s of list) {
-			body.appendChild(agentId ? makeAgentSessionItem(s, agentId, online) : makeLocalSessionItem(s));
+			body.appendChild(agentId ? makeAgentSessionItem(s, agentId, online) : makeLocalSessionItem(s, path));
 		}
 		sidebarContent.appendChild(header);
 		sidebarContent.appendChild(body);
@@ -234,7 +234,7 @@ function makeAgentSessionItem(s: { name: string; attached?: boolean }, agentId: 
 	return el;
 }
 
-function makeLocalSessionItem(s: { name: string; attached?: boolean }) {
+function makeLocalSessionItem(s: { name: string; attached?: boolean }, groupPath?: string) {
 	const el = document.createElement('div');
 	el.className = 'session-item' + (s.name === currentSession && !currentAgentId ? ' active' : '');
 	el.setAttribute('data-session', s.name);
@@ -249,7 +249,7 @@ function makeLocalSessionItem(s: { name: string; attached?: boolean }) {
 	const editBtn = el.querySelector('.session-edit-btn');
 	if (editBtn) editBtn.addEventListener('click', (e) => {
 		e.stopPropagation();
-		showSessionPopover(s.name, editBtn as HTMLElement);
+		showSessionPopover(s.name, editBtn as HTMLElement, { sessionPath: groupPath });
 	});
 	return el;
 }
@@ -1110,6 +1110,7 @@ spPopover.innerHTML = `<div class="sp-field">
 </div>
 <hr class="sp-divider" />
 <button class="btn primary" id="sp-rebuild" style="display:none">重建同名同路径 session</button>
+<button class="btn" id="sp-create-bot" style="display:none">＋ 在此目录创建 Bot</button>
 <button class="btn danger" id="sp-delete">Delete session</button>`;
 document.body.appendChild(spPopover);
 
@@ -1125,10 +1126,13 @@ function positionPopover(anchorEl: HTMLElement) {
 	spPopover.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 240)) + 'px';
 }
 
-function showSessionPopover(name: string, anchorEl: HTMLElement, opts?: { tombstone?: boolean; agentId?: string }) {
+let spSessionPath = '';
+
+function showSessionPopover(name: string, anchorEl: HTMLElement, opts?: { tombstone?: boolean; agentId?: string; sessionPath?: string }) {
 	spSessionName = name;
 	spTombstone = !!opts?.tombstone;
 	spAgentId = opts?.agentId;
+	spSessionPath = opts?.sessionPath || '';
 	const input = document.getElementById('sp-name') as HTMLInputElement;
 	input.value = name;
 	const label = spPopover.querySelector('.sp-field label')!;
@@ -1139,6 +1143,9 @@ function showSessionPopover(name: string, anchorEl: HTMLElement, opts?: { tombst
 	deleteBtn.textContent = spTombstone ? '删除失效记录 (墓碑消失)' : 'Delete session';
 	const saveBtn = document.getElementById('sp-save') as HTMLButtonElement;
 	saveBtn.textContent = spTombstone ? '重命名' : 'Save';
+	const createBotBtn = document.getElementById('sp-create-bot') as HTMLButtonElement;
+	createBotBtn.style.display = !spTombstone && !spAgentId && spSessionPath ? '' : 'none';
+	createBotBtn.title = spSessionPath ? `Create bot in ${spSessionPath}` : '';
 	spBackdrop.classList.add('open');
 	spPopover.style.display = 'block';
 	positionPopover(anchorEl);
@@ -1151,6 +1158,13 @@ function closeSessionPopover() {
 }
 
 spBackdrop.addEventListener('click', closeSessionPopover);
+
+document.getElementById('sp-create-bot')!.addEventListener('click', () => {
+	if (!spSessionPath) return;
+	const target = spSessionPath;
+	closeSessionPopover();
+	void openBotCreator(target);
+});
 
 document.getElementById('sp-save')!.addEventListener('click', async () => {
 	const newName = (document.getElementById('sp-name') as HTMLInputElement).value.trim();

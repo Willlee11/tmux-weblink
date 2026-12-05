@@ -142,6 +142,11 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .session-item:hover .session-edit-btn { display: flex; align-items: center; }
   .session-edit-btn:hover { color: var(--panel-accent); background: color-mix(in srgb, var(--panel-accent) 8%, transparent); }
+  /* No hover on touch devices: keep the session menu (and "create bot here") reachable. */
+  @media (hover: none) {
+    .session-edit-btn { display: flex; align-items: center; opacity: 0.7; }
+    .session-item.active .session-edit-btn { opacity: 1; color: var(--panel-accent); }
+  }
   .session-edit-btn:focus-visible { ${focusRing()} }
 
   .sidebar-section-label {
