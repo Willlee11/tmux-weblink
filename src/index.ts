@@ -38,6 +38,7 @@ import { cmdSetup, cmdTheme, printUsage, printVersion } from "./lib/cli.js";
 import { readSettings } from "./lib/settings.js";
 import { readActiveTheme } from "./lib/theme-store.js";
 import { buildApp } from "./lib/build-app.js";
+import { getBotManager } from "./lib/bots/manager.js";
 import { attachTerminal, type AttachedTerminal, killAllAttachedPtys } from "./lib/attach-terminal.js";
 import { acquireControlClient, killAllControlClients } from "./lib/tmux-control.js";
 import { getSessionPaneTarget, capturePaneTail, capturePaneHistoryChunk, toCrlf } from "./lib/tmux-capture.js";
@@ -364,6 +365,22 @@ server.on("upgrade", (req, socket, head) => {
 		wss.handleUpgrade(req, socket, head, (ws) => {
 			ws.on("close", () => activityClients.delete(ws));
 			activityClients.add(ws);
+		});
+		return;
+	}
+
+	// ── Bots channel event stream (browser, token-authenticated) ──
+	const botsMatch = pathname.match(/^\/ws\/bots\/([^/]+)$/);
+	if (botsMatch) {
+		const token = readBearerTokenFromReq(req) || url.searchParams.get("token") || "";
+		const storedToken = token ? tokenStore.validateToken(token) : null;
+		if (!storedToken) {
+			rejectUpgrade(socket, 401, "Unauthorized");
+			return;
+		}
+		const botId = decodeURIComponent(botsMatch[1]);
+		wss.handleUpgrade(req, socket, head, (ws) => {
+			getBotManager().attachSocket(botId, ws);
 		});
 		return;
 	}

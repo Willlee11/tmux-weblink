@@ -1,0 +1,116 @@
+export type RuntimeMode = 'supervised' | 'auto-accept-edits' | 'full-access';
+
+export type ProjectResources = 'ignore' | 'inherit';
+
+export type BotStatus =
+	| 'queued'
+	| 'starting'
+	| 'running'
+	| 'waiting_input'
+	| 'waiting_approval'
+	| 'completed'
+	| 'failed'
+	| 'cancelled'
+	| 'stale';
+
+export const TERMINAL_STATUSES: BotStatus[] = ['completed', 'failed', 'cancelled'];
+
+export type TemplateManifest = {
+	schema: 1;
+	name: string;
+	description?: string;
+	/** Literal system prompt for this bot (written to SYSTEM.md). */
+	system?: string;
+	/** Extra instructions appended to the system prompt. */
+	appendSystem?: string[];
+	/** Absolute paths (or library ids resolved by the server) of skills. */
+	skills?: string[];
+	extensions?: string[];
+	prompts?: string[];
+	/** npm:, git: or local package specs installed into the bot's agent dir. */
+	packages?: string[];
+	mcp?: { mcpServers: Record<string, unknown> };
+	tools?: { allow?: string[]; deny?: string[] };
+	model?: { provider?: string; id?: string; thinking?: string };
+	permissions?: { runtimeMode?: RuntimeMode };
+	projectResources?: ProjectResources;
+	/** When true the bot gets orchestration tools and may create child bots. */
+	orchestrator?: boolean;
+	binaryPath?: string;
+	meta?: { icon?: string; accent?: string };
+};
+
+export type Template = {
+	id: string;
+	manifest: TemplateManifest;
+	createdAt: string;
+	updatedAt: string;
+};
+
+export type BotInstance = {
+	id: string;
+	templateId: string;
+	title: string;
+	projectPath: string;
+	workspacePath: string;
+	isolation: 'shared' | 'worktree';
+	parentBotId?: string;
+	depth: number;
+	runtimeMode: RuntimeMode;
+	projectResources: ProjectResources;
+	status: BotStatus;
+	sessionFile: string;
+	createdAt: string;
+	updatedAt: string;
+	pid?: number;
+	model?: { provider?: string; id?: string; thinking?: string };
+	lastError?: string;
+	lastText?: string;
+};
+
+export type ApprovalKind = 'tool' | 'question';
+
+export type Approval = {
+	id: string;
+	botId: string;
+	botTitle: string;
+	kind: ApprovalKind;
+	method: 'confirm' | 'select' | 'input' | 'editor';
+	title: string;
+	message?: string;
+	options?: string[];
+	state: 'pending' | 'allowed' | 'denied' | 'cancelled';
+	decidedBy?: 'human' | 'parent-bot';
+	reason?: string;
+	createdAt: string;
+	decidedAt?: string;
+};
+
+export type BotEvent =
+	| { type: 'status'; status: BotStatus; at: string; error?: string }
+	| { type: 'message'; message: Record<string, unknown>; at: string }
+	| { type: 'delta'; messageId?: string; contentIndex?: number; kind: 'text' | 'thinking' | 'tool-args'; delta: string; at: string }
+	| {
+			type: 'tool';
+			phase: 'start' | 'update' | 'end';
+			callId: string;
+			name: string;
+			args?: unknown;
+			output?: string;
+			isError?: boolean;
+			durationMs?: number;
+			at: string;
+	  }
+	| { type: 'approval'; approval: Approval; at: string }
+	| { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; at: string }
+	| { type: 'user'; text: string; at: string };
+
+export type Catalog = {
+	version: string | null;
+	models: { provider: string; model: string; context?: string; thinking?: boolean; images?: boolean }[];
+	skills: { id: string; name: string; description: string; path: string }[];
+	extensions: { id: string; name: string; kind: 'bundled' | 'builtin' | 'package'; description?: string; path?: string }[];
+	prompts: { id: string; name: string; path: string }[];
+	mcp: { id: string; name: string; servers: Record<string, unknown> }[];
+	tools: { name: string; source: 'builtin' | 'orchestration' }[];
+};

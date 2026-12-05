@@ -1,4 +1,5 @@
 import { initTerminal, type TerminalInitConfig, type TerminalInstance } from './terminal-core.js';
+import { initBots } from './bots-client.js';
 
 declare global {
 	interface Window {
@@ -1523,3 +1524,5 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
 	if (document.visibilityState === 'visible') renderSessionList();
 }, 10_000);
+
+initBots();

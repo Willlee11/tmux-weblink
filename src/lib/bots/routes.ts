@@ -1,0 +1,233 @@
+import type { Hono, MiddlewareHandler } from 'hono';
+import type { BotManager } from './manager.js';
+
+type Guard = () => MiddlewareHandler;
+
+export type BotRouteOptions = {
+	manager: BotManager;
+	/** User-session auth (token cookie / bearer). */
+	userAuth: Guard;
+};
+
+/**
+ * REST surface for the bots channel.
+ *
+ * Two callers use it: the web UI (user auth) and injected orchestration tools
+ * running inside a super bot (the internal `x-bots-token`). Bot-token requests
+ * may only touch instances, never templates.
+ */
+export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
+	const { manager, userAuth } = options;
+
+	const anyAuth: MiddlewareHandler = async (c, next) => {
+		const token = c.req.header('x-bots-token');
+		if (token && token === manager.token) return next();
+		return userAuth()(c, next);
+	};
+	const botOrUser = () => anyAuth;
+	const userOnly = () => userAuth();
+
+	// ── catalog & templates (user only) ────────────────────────────────────
+	app.get('/api/bots/catalog', userOnly(), async (c) => c.json(await manager.catalog()));
+
+	app.get('/api/bots/templates', userOnly(), (c) => c.json(manager.listTemplates()));
+
+	app.post('/api/bots/templates', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => null);
+		if (!body || !body.manifest || typeof body.manifest.name !== 'string') {
+			return c.json({ error: 'manifest.name is required' }, 400);
+		}
+		try {
+			const template = manager.saveTemplate({ id: typeof body.id === 'string' ? body.id : undefined, manifest: body.manifest });
+			return c.json(template, 200);
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.delete('/api/bots/templates/:id', userOnly(), (c) => {
+		const removed = manager.deleteTemplate(c.req.param('id'));
+		return removed ? c.json({ ok: true }) : c.json({ error: 'not found' }, 404);
+	});
+
+	// ── instances ──────────────────────────────────────────────────────────
+	app.get('/api/bots', anyAuth, (c) => {
+		const project = c.req.query('project') || undefined;
+		const parent = c.req.query('parent') || undefined;
+		const status = c.req.query('status') || undefined;
+		return c.json(manager.listBots({ project, parentBotId: parent, parentOnly: Boolean(parent), status }));
+	});
+
+	const createHandler = async (c: any) => {
+		const body = await c.req.json().catch(() => null);
+		if (!body || typeof body.templateId !== 'string') return c.json({ error: 'templateId is required' }, 400);
+		try {
+			const created = manager.createInstance({
+				templateId: body.templateId,
+				title: typeof body.title === 'string' ? body.title : undefined,
+				projectPath: typeof body.projectPath === 'string' ? body.projectPath : undefined,
+				isolation: body.isolation === 'worktree' ? 'worktree' : 'shared',
+				parentBotId: typeof body.parentBotId === 'string' ? body.parentBotId : undefined,
+				runtimeMode: body.runtimeMode,
+			});
+			return c.json(created, 201);
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	};
+	app.post('/api/bots', userOnly(), createHandler as never);
+	app.post('/api/bots/create', botOrUser(), createHandler as never);
+
+	// Bot-facing orchestration helpers (all POST).
+	app.post('/api/bots/list_templates', anyAuth, (c) =>
+		c.json(
+			manager.listTemplates().map((t) => ({
+				id: t.id,
+				name: t.manifest.name,
+				description: t.manifest.description,
+				orchestrator: Boolean(t.manifest.orchestrator),
+			})),
+		),
+	);
+
+	app.post('/api/bots/list', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { parentBotId?: string; parentOnly?: boolean; status?: string };
+		const parent = body.parentBotId;
+		const items = manager.listBots({ parentBotId: body.parentOnly && parent ? parent : undefined, status: body.status });
+		return c.json(
+			items.map((inst) => ({
+				id: inst.id,
+				title: inst.title,
+				status: inst.status,
+				projectPath: inst.projectPath,
+				parentBotId: inst.parentBotId,
+				depth: inst.depth,
+				lastText: inst.lastText?.slice(0, 400),
+				updatedAt: inst.updatedAt,
+			})),
+		);
+	});
+
+	app.post('/api/bots/status', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string };
+		if (!body.botId) return c.json({ error: 'botId is required' }, 400);
+		try {
+			return c.json(manager.status(body.botId));
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
+		}
+	});
+
+	app.post('/api/bots/message', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; text?: string; mode?: string };
+		if (!body.botId || typeof body.text !== 'string') return c.json({ error: 'botId and text are required' }, 400);
+		try {
+			await manager.input(body.botId, body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined);
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/wait', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botIds?: string[]; timeoutMs?: number };
+		if (!Array.isArray(body.botIds) || body.botIds.length === 0) return c.json({ error: 'botIds is required' }, 400);
+		return c.json(await manager.waitFor(body.botIds, typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined));
+	});
+
+	app.post('/api/bots/result', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string };
+		if (!body.botId) return c.json({ error: 'botId is required' }, 400);
+		try {
+			return c.json(manager.result(body.botId));
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 404);
+		}
+	});
+
+	app.post('/api/bots/stop', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; cascade?: boolean };
+		if (!body.botId) return c.json({ error: 'botId is required' }, 400);
+		try {
+			manager.stop(body.botId, body.cascade !== false);
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/approvals', anyAuth, (c) => c.json(manager.listApprovals()));
+
+	app.post('/api/bots/approve', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; requestId?: string; allow?: boolean; reason?: string };
+		if (!body.botId || !body.requestId) return c.json({ error: 'botId and requestId are required' }, 400);
+		const by = c.req.header('x-bots-token') === manager.token ? 'parent-bot' : 'human';
+		if (by === 'parent-bot' && !body.reason) return c.json({ error: 'a reason is required when a bot approves' }, 400);
+		try {
+			return c.json(manager.respondApproval(body.botId, body.requestId, body.allow === true, body.reason, by));
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	// ── single bot (UI) ────────────────────────────────────────────────────
+	app.get('/api/bots/approvals', userOnly(), (c) => c.json(manager.listApprovals()));
+
+	app.get('/api/bots/:id', userOnly(), (c) => {
+		const inst = manager.getBot(c.req.param('id'));
+		return inst ? c.json(inst) : c.json({ error: 'not found' }, 404);
+	});
+
+	app.get('/api/bots/:id/events', userOnly(), (c) => {
+		const limit = Number(c.req.query('limit')) || 400;
+		return c.json(manager.store.readEvents(c.req.param('id'), limit));
+	});
+
+	app.post('/api/bots/:id/input', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { text?: string; mode?: string };
+		if (typeof body.text !== 'string' || !body.text.trim()) return c.json({ error: 'text is required' }, 400);
+		try {
+			await manager.input(c.req.param('id'), body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined);
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/stop', userOnly(), (c) => {
+		try {
+			manager.stop(c.req.param('id'), true);
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/resume', userOnly(), (c) => {
+		try {
+			manager.resume(c.req.param('id'));
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/approve', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { requestId?: string; allow?: boolean; reason?: string };
+		if (!body.requestId) return c.json({ error: 'requestId is required' }, 400);
+		try {
+			return c.json(manager.respondApproval(c.req.param('id'), body.requestId, body.allow === true, body.reason, 'human'));
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.delete('/api/bots/:id', userOnly(), (c) => {
+		try {
+			manager.deleteBot(c.req.param('id'), true);
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+}

@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { Hono } from 'hono';
 import { listSessions } from '../sessions.js';
 import { createRequire } from 'node:module';
+import { getBotManager } from './bots/manager.js';
+import { registerBotRoutes } from './bots/routes.js';
 import { renderLoginPage, renderNotesIndex, renderNotesPage, renderSettings, renderThemeSettings, renderHistoryIndex, renderQuickCommandsPage, renderFilesIndex, renderShell } from '../frontend.js';
 import { renderFederationPage } from './pages/federation.js';
 import { createAgentToken, removeAgentToken, listAgentTokens } from './agent-tokens.js';
@@ -1212,6 +1214,15 @@ self.addEventListener("fetch", (e) => {
 	if (hub) {
 		app.use('/a/:agentId/*', requireAuth());
 		registerAgentTunnel(app, { getChannel: hub.getChannel });
+	}
+
+	// Bots channel (hub only): templates, instances, orchestration API.
+	if (!isAgent) {
+		try {
+			registerBotRoutes(app, { manager: getBotManager(), userAuth: requireAuth });
+		} catch (error) {
+			console.error('[bots] failed to register routes:', error);
+		}
 	}
 
 	return app;

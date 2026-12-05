@@ -1,0 +1,564 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, rmSync } from 'node:fs';
+import path from 'node:path';
+import type { WebSocket } from 'ws';
+import { getBotStore } from './store.js';
+import { materialize } from './materialize.js';
+import { PiRpc } from './rpc.js';
+import { buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
+import type {
+	Approval,
+	BotEvent,
+	BotInstance,
+	BotStatus,
+	Template,
+	TemplateManifest,
+} from './types.js';
+import { TERMINAL_STATUSES } from './types.js';
+
+const MAX_DEPTH = 4;
+const MAX_CONCURRENT_PER_PROJECT = 8;
+
+type Listener = (event: BotEvent) => void;
+
+export class BotManager {
+	readonly store = getBotStore();
+	readonly token: string;
+	readonly apiBase: string;
+	private runtimes = new Map<string, PiRpc>();
+	private sockets = new Map<string, Set<WebSocket>>();
+	private listeners = new Set<Listener>();
+	private approvals = new Map<string, Map<string, Approval>>();
+	private recent = new Map<string, BotEvent[]>();
+
+	constructor(port: number) {
+		this.token = this.store.token;
+		this.apiBase = `http://127.0.0.1:${port}/api/bots`;
+		// Bots interrupted by a hub restart are resumable from their session file.
+		for (const inst of this.store.listInstances()) {
+			if (!TERMINAL_STATUSES.includes(inst.status) && inst.status !== 'queued') {
+				inst.status = 'stale';
+				this.store.saveInstance(inst);
+			}
+		}
+	}
+
+	// ── templates ───────────────────────────────────────────────────────────
+	listTemplates(): Template[] {
+		return this.store.listTemplates();
+	}
+
+	getTemplate(id: string): Template | null {
+		return this.store.getTemplate(id);
+	}
+
+	saveTemplate(input: { id?: string; manifest: TemplateManifest }): Template {
+		return this.store.saveTemplate(input);
+	}
+
+	deleteTemplate(id: string): boolean {
+		return this.store.deleteTemplate(id);
+	}
+
+	catalog() {
+		return buildCatalog();
+	}
+
+	// ── instances ───────────────────────────────────────────────────────────
+	listBots(filter: { project?: string; parentBotId?: string; parentOnly?: boolean; status?: string } = {}): BotInstance[] {
+		const all = this.store.listInstances();
+		return all.filter((inst) => {
+			if (filter.project && inst.projectPath !== filter.project) return false;
+			if (filter.parentBotId && inst.parentBotId !== filter.parentBotId) return false;
+			if (filter.status && inst.status !== filter.status) return false;
+			return true;
+		});
+	}
+
+	getBot(id: string): BotInstance | null {
+		return this.store.getInstance(id);
+	}
+
+	children(id: string): BotInstance[] {
+		return this.store.listInstances().filter((inst) => inst.parentBotId === id);
+	}
+
+	createInstance(input: {
+		templateId: string;
+		title?: string;
+		projectPath?: string;
+		isolation?: 'shared' | 'worktree';
+		parentBotId?: string;
+		runtimeMode?: BotInstance['runtimeMode'];
+	}): BotInstance {
+		const template = this.getTemplate(input.templateId);
+		if (!template) throw new Error(`unknown template: ${input.templateId}`);
+		let parent: BotInstance | null = null;
+		if (input.parentBotId) {
+			parent = this.getBot(input.parentBotId);
+			if (!parent) throw new Error('parent bot not found');
+			if (parent.depth + 1 > MAX_DEPTH) throw new Error(`nesting depth limit is ${MAX_DEPTH}`);
+		}
+		const projectPath = path.resolve(input.projectPath || parent?.projectPath || process.env.HOME || '/');
+		const id = this.store.newId();
+		const isolation = input.isolation || 'shared';
+		let workspacePath = projectPath;
+		if (isolation === 'worktree') {
+			const worktreeRoot = path.join(this.store.root, 'worktrees', id);
+			try {
+				mkdirSync(path.dirname(worktreeRoot), { recursive: true, mode: 0o700 });
+				execFileSync('git', ['-C', projectPath, 'worktree', 'add', '-b', `tw-bot/${id.slice(0, 8)}`, worktreeRoot], {
+					timeout: 20000,
+					stdio: 'ignore',
+				});
+				workspacePath = worktreeRoot;
+			} catch {
+				workspacePath = projectPath;
+			}
+		}
+		const now = new Date().toISOString();
+		const inst: BotInstance = {
+			id,
+			templateId: template.id,
+			title: input.title || template.manifest.name,
+			projectPath,
+			workspacePath,
+			isolation,
+			parentBotId: parent?.id,
+			depth: parent ? parent.depth + 1 : 0,
+			runtimeMode: input.runtimeMode || template.manifest.permissions?.runtimeMode || 'supervised',
+			projectResources: template.manifest.projectResources || 'ignore',
+			status: 'queued',
+			sessionFile: path.join(this.store.sessionsDir(id), `${id}.jsonl`),
+			createdAt: now,
+			updatedAt: now,
+			model: template.manifest.model,
+		};
+		mkdirSync(this.store.sessionsDir(id), { recursive: true, mode: 0o700 });
+		this.store.saveInstance(inst);
+		this.emit(inst.id, { type: 'status', status: 'queued', at: now });
+		this.pump();
+		return inst;
+	}
+
+	private activeInProject(projectPath: string): number {
+		return this.store
+			.listInstances()
+			.filter((inst) => inst.projectPath === projectPath && !TERMINAL_STATUSES.includes(inst.status) && inst.status !== 'queued')
+			.length;
+	}
+
+	/** Start queued bots while each project still has a free slot. */
+	pump(): void {
+		for (const inst of this.store.listInstances()) {
+			if (inst.status !== 'queued') continue;
+			if (this.activeInProject(inst.projectPath) >= MAX_CONCURRENT_PER_PROJECT) continue;
+			this.start(inst);
+		}
+	}
+
+	private start(inst: BotInstance): void {
+		const template = this.getTemplate(inst.templateId);
+		if (!template) {
+			this.setStatus(inst.id, 'failed', 'template disappeared');
+			return;
+		}
+		const materialized = materialize(template, inst, { apiBase: this.apiBase, token: this.token });
+		const command = template.manifest.binaryPath || 'pi';
+		const rpc = new PiRpc({
+			command,
+			args: materialized.args,
+			cwd: inst.workspacePath,
+			env: materialized.env,
+			onEvent: (event) => this.handleEvent(inst.id, event),
+			onStderr: (line) => {
+				if (/error|failed/i.test(line)) this.emit(inst.id, { type: 'notice', level: 'warn', text: line.slice(0, 500), at: new Date().toISOString() });
+			},
+			onExit: () => {
+				this.runtimes.delete(inst.id);
+				const current = this.store.getInstance(inst.id);
+				if (current && !TERMINAL_STATUSES.includes(current.status)) {
+					this.setStatus(inst.id, 'failed', 'pi exited unexpectedly');
+				}
+				this.pump();
+			},
+		});
+		this.runtimes.set(inst.id, rpc);
+		inst.status = 'starting';
+		inst.pid = undefined;
+		this.store.saveInstance(inst);
+		this.emit(inst.id, { type: 'status', status: 'starting', at: new Date().toISOString() });
+		rpc.start();
+	}
+
+	// ── events ──────────────────────────────────────────────────────────────
+	private handleEvent(botId: string, raw: Record<string, unknown>): void {
+		const type = String(raw.type || '');
+		const at = new Date().toISOString();
+		switch (type) {
+			case 'agent_start':
+				this.setStatus(botId, 'running');
+				break;
+			case 'agent_end':
+				break;
+			case 'agent_settled':
+				this.setStatus(botId, raw.aborted === true ? 'cancelled' : 'completed');
+				break;
+			case 'message_start':
+			case 'message_end': {
+				const message = raw.message as Record<string, unknown> | undefined;
+				if (message) {
+					if (type === 'message_end' && message.role === 'assistant') {
+						const inst = this.store.getInstance(botId);
+						const text = extractText(message);
+						if (inst && text) {
+							inst.lastText = text;
+							this.store.saveInstance(inst);
+						}
+					}
+					this.emit(botId, { type: 'message', message, at });
+				}
+				break;
+			}
+			case 'message_update': {
+				const update = raw.assistantMessageEvent as Record<string, unknown> | undefined;
+				if (!update) break;
+				const kind =
+					update.type === 'text_delta'
+						? 'text'
+						: update.type === 'thinking_delta'
+							? 'thinking'
+							: update.type === 'toolcall_delta'
+								? 'tool-args'
+								: null;
+				if (!kind) break;
+				const message = raw.message as Record<string, unknown> | undefined;
+				this.emit(botId, {
+					type: 'delta',
+					kind,
+					delta: String(update.delta || ''),
+					contentIndex: typeof update.contentIndex === 'number' ? update.contentIndex : undefined,
+					messageId: typeof message?.id === 'string' ? message.id : undefined,
+					at,
+				});
+				break;
+			}
+			case 'tool_execution_start':
+				this.emit(botId, {
+					type: 'tool',
+					phase: 'start',
+					callId: String(raw.toolCallId || ''),
+					name: String(raw.toolName || 'tool'),
+					args: raw.args,
+					at,
+				});
+				break;
+			case 'tool_execution_update':
+				this.emit(botId, {
+					type: 'tool',
+					phase: 'update',
+					callId: String(raw.toolCallId || ''),
+					name: String(raw.toolName || 'tool'),
+					output: stringify(raw.partialResult),
+					at,
+				});
+				break;
+			case 'tool_execution_end':
+				this.emit(botId, {
+					type: 'tool',
+					phase: 'end',
+					callId: String(raw.toolCallId || ''),
+					name: String(raw.toolName || 'tool'),
+					output: stringify(raw.result),
+					isError: raw.isError === true,
+					durationMs: typeof raw.durationMs === 'number' ? raw.durationMs : undefined,
+					at,
+				});
+				break;
+			case 'extension_ui_request':
+				this.handleUiRequest(botId, raw);
+				break;
+			default:
+				break;
+		}
+	}
+
+	private handleUiRequest(botId: string, raw: Record<string, unknown>): void {
+		const method = String(raw.method || '');
+		const at = new Date().toISOString();
+		const inst = this.store.getInstance(botId);
+		if (method === 'notify') {
+			this.emit(botId, {
+				type: 'notice',
+				level: raw.notifyType === 'error' ? 'error' : raw.notifyType === 'warning' ? 'warn' : 'info',
+				text: String(raw.message || ''),
+				at,
+			});
+			return;
+		}
+		if (!['confirm', 'select', 'input', 'editor'].includes(method)) return;
+		const requestId = String(raw.id || '');
+		// Pi can surface the same request twice (retry/handshake); keep one entry.
+		const existing = requestId ? this.approvals.get(botId)?.get(requestId) : undefined;
+		if (existing && existing.state === 'pending') return;
+		const approval: Approval = {
+			id: String(raw.id || ''),
+			botId,
+			botTitle: inst?.title || botId,
+			kind: method === 'confirm' ? 'tool' : 'question',
+			method: method as Approval['method'],
+			title: String(raw.title || 'Approval required'),
+			message: typeof raw.message === 'string' ? raw.message : undefined,
+			options: Array.isArray(raw.options) ? raw.options.map(String) : undefined,
+			state: 'pending',
+			createdAt: at,
+		};
+		if (!this.approvals.has(botId)) this.approvals.set(botId, new Map());
+		this.approvals.get(botId)!.set(approval.id, approval);
+		this.setStatus(botId, 'waiting_approval');
+		this.emit(botId, { type: 'approval', approval, at });
+	}
+
+	respondApproval(botId: string, requestId: string, allow: boolean, reason?: string, by: 'human' | 'parent-bot' = 'human'): Approval {
+		const approval = this.approvals.get(botId)?.get(requestId);
+		if (!approval) throw new Error('approval not found');
+		const rpc = this.runtimes.get(botId);
+		if (!rpc) throw new Error('bot is not running');
+		const response: Record<string, unknown> = { type: 'extension_ui_response', id: requestId };
+		if (approval.method === 'confirm') response.confirmed = allow;
+		else if (approval.method === 'select') response.value = allow ? approval.options?.[0] : approval.options?.[1] || approval.options?.[0];
+		else if (allow) response.value = reason || '';
+		else response.cancelled = true;
+		rpc.send(response);
+		approval.state = allow ? 'allowed' : 'denied';
+		approval.decidedBy = by;
+		approval.reason = reason;
+		approval.decidedAt = new Date().toISOString();
+		try {
+			this.store.appendEvent(botId, { type: 'approval', approval, at: approval.decidedAt });
+		} catch {
+			/* ignore */
+		}
+		this.broadcast(botId, { type: 'approval', approval, at: approval.decidedAt });
+		this.setStatus(botId, 'running');
+		return approval;
+	}
+
+	listApprovals(): Approval[] {
+		const out: Approval[] = [];
+		for (const [, map] of this.approvals) for (const approval of map.values()) if (approval.state === 'pending') out.push(approval);
+		return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+	}
+
+	// ── user actions ────────────────────────────────────────────────────────
+	async input(id: string, text: string, mode?: 'steer' | 'follow_up'): Promise<void> {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		// Pi may exit once a turn settles, so a finished bot is revived from its
+		// session file on the next message instead of failing with "not running".
+		if (!this.runtimes.has(id)) {
+			this.resume(id);
+			const deadline = Date.now() + 20_000;
+			while (!this.runtimes.has(id) && Date.now() < deadline) {
+				await new Promise((resolve) => setTimeout(resolve, 150));
+			}
+		}
+		const rpc = this.runtimes.get(id);
+		if (!rpc) throw new Error('bot is not running');
+		const at = new Date().toISOString();
+		this.emit(id, { type: 'user', text, at });
+		const command: Record<string, unknown> = { type: 'prompt', message: text };
+		if (mode === 'steer') command.streamingBehavior = 'steer';
+		if (mode === 'follow_up') command.streamingBehavior = 'followUp';
+		if (!command.streamingBehavior && (inst.status === 'running' || inst.status === 'waiting_approval')) {
+			command.streamingBehavior = 'steer';
+		}
+		try {
+			await rpc.request(command, 20_000);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (!command.streamingBehavior && /streaming/i.test(message)) {
+				await rpc.request({ ...command, streamingBehavior: 'steer' }, 20_000);
+				return;
+			}
+			throw error;
+		}
+	}
+
+	stop(id: string, cascade = true): void {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		if (cascade) for (const child of this.children(id)) this.stop(child.id, true);
+		try {
+			this.runtimes.get(id)?.kill();
+		} catch {
+			/* ignore */
+		}
+		this.runtimes.delete(id);
+		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
+		this.pump();
+	}
+
+	resume(id: string): void {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		if (this.runtimes.has(id)) return;
+		inst.status = 'queued';
+		this.store.saveInstance(inst);
+		this.emit(id, { type: 'status', status: 'queued', at: new Date().toISOString() });
+		this.pump();
+	}
+
+	deleteBot(id: string, cascade = true): void {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		if (cascade) for (const child of this.children(id)) this.deleteBot(child.id, true);
+		try {
+			this.runtimes.get(id)?.kill();
+		} catch {
+			/* ignore */
+		}
+		this.runtimes.delete(id);
+		this.store.deleteInstance(id);
+		this.approvals.delete(id);
+		this.recent.delete(id);
+		if (inst.isolation === 'worktree') {
+			try {
+				execFileSync('git', ['-C', inst.projectPath, 'worktree', 'remove', '--force', inst.workspacePath], { timeout: 20000, stdio: 'ignore' });
+			} catch {
+				/* ignore */
+			}
+			rmSync(inst.workspacePath, { recursive: true, force: true });
+		}
+		this.pump();
+	}
+
+	// ── queries for orchestration ───────────────────────────────────────────
+	status(id: string) {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const pending = [...(this.approvals.get(id)?.values() || [])].filter((a) => a.state === 'pending');
+		return {
+			...inst,
+			pendingApprovals: pending.length,
+			lastText: inst.lastText?.slice(0, 4000),
+		};
+	}
+
+	result(id: string) {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		return { botId: id, status: inst.status, text: inst.lastText || '', title: inst.title };
+	}
+
+	async waitFor(ids: string[], timeoutMs = 45_000): Promise<unknown> {
+		const deadline = Date.now() + Math.min(timeoutMs, 45_000);
+		const pending = new Set(ids);
+		while (Date.now() < deadline) {
+			const finished = [...pending].filter((id) => {
+				const inst = this.store.getInstance(id);
+				return !inst || TERMINAL_STATUSES.includes(inst.status);
+			});
+			if (finished.length) {
+				return { bots: finished.map((id) => this.result(id)) };
+			}
+			await new Promise((resolve) => setTimeout(resolve, 250));
+		}
+		return {
+			timeout: true,
+			bots: ids.map((id) => {
+				const inst = this.store.getInstance(id);
+				return { botId: id, status: inst?.status || 'missing', title: inst?.title };
+			}),
+		};
+	}
+
+	// ── sockets & events plumbing ───────────────────────────────────────────
+	attachSocket(id: string, ws: WebSocket): void {
+		if (!this.sockets.has(id)) this.sockets.set(id, new Set());
+		this.sockets.get(id)!.add(ws);
+		const inst = this.store.getInstance(id);
+		ws.send(JSON.stringify({ type: 'snapshot', bot: inst, approvals: this.listApprovals().filter((a) => a.botId === id) }));
+		for (const event of this.store.readEvents(id, 400)) ws.send(JSON.stringify(event));
+		ws.on('close', () => this.sockets.get(id)?.delete(ws));
+	}
+
+	private broadcast(id: string, event: BotEvent): void {
+		const payload = JSON.stringify(event);
+		for (const ws of this.sockets.get(id) || []) {
+			if (ws.readyState === 1) {
+				try {
+					ws.send(payload);
+				} catch {
+					/* ignore */
+				}
+			}
+		}
+	}
+
+	private emit(id: string, event: BotEvent): void {
+		this.store.appendEvent(id, event);
+		const list = this.recent.get(id) || [];
+		list.push(event);
+		if (list.length > 800) list.splice(0, list.length - 800);
+		this.recent.set(id, list);
+		this.broadcast(id, event);
+		for (const listener of this.listeners) {
+			try {
+				listener(event);
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+
+	onEvent(listener: Listener): () => void {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	}
+
+	private setStatus(id: string, status: BotStatus, error?: string): void {
+		const inst = this.store.getInstance(id);
+		if (!inst) return;
+		inst.status = status;
+		if (error) inst.lastError = error;
+		this.store.saveInstance(inst);
+		this.emit(id, { type: 'status', status, at: new Date().toISOString(), error });
+		if (TERMINAL_STATUSES.includes(status)) this.pump();
+	}
+}
+
+function extractText(message: Record<string, unknown>): string {
+	const content = message.content;
+	if (!Array.isArray(content)) return '';
+	return content
+		.map((block) => {
+			if (block && typeof block === 'object' && (block as { type?: string }).type === 'text') {
+				return String((block as { text?: string }).text || '');
+			}
+			return '';
+		})
+		.join('')
+		.trim();
+}
+
+function stringify(value: unknown): string {
+	if (value === undefined || value === null) return '';
+	if (typeof value === 'string') return value;
+	try {
+		return JSON.stringify(value).slice(0, 4000);
+	} catch {
+		return String(value);
+	}
+}
+
+let manager: BotManager | null = null;
+export function getBotManager(): BotManager {
+	if (!manager) {
+		const port = Number(process.env.PORT) || 21000;
+		manager = new BotManager(port);
+	}
+	return manager;
+}
+
+export { MAX_DEPTH, MAX_CONCURRENT_PER_PROJECT, READONLY_TOOLS, ORCHESTRATION_TOOLS };

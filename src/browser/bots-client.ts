@@ -1,0 +1,948 @@
+/**
+ * Bots channel UI: template editor, per-project bot list, chat transcript with
+ * tool cards and approval prompts, and the cross-bot "needs you" inbox.
+ */
+type Catalog = {
+	version: string | null;
+	models: { provider: string; model: string; context?: string; thinking?: boolean }[];
+	skills: { id: string; name: string; description: string; path: string }[];
+	extensions: { id: string; name: string; kind: string; description?: string; path?: string }[];
+	prompts: { id: string; name: string; path: string }[];
+	mcp: { id: string; name: string; servers: Record<string, unknown> }[];
+	tools: { name: string; source: string }[];
+};
+
+type Manifest = {
+	name: string;
+	description?: string;
+	system?: string;
+	skills?: string[];
+	extensions?: string[];
+	prompts?: string[];
+	packages?: string[];
+	mcp?: { mcpServers: Record<string, unknown> };
+	tools?: { allow?: string[]; deny?: string[] };
+	model?: { provider?: string; id?: string; thinking?: string };
+	permissions?: { runtimeMode?: string };
+	projectResources?: string;
+	orchestrator?: boolean;
+};
+
+type Template = { id: string; manifest: Manifest };
+
+type Bot = {
+	id: string;
+	title: string;
+	templateId: string;
+	projectPath: string;
+	status: string;
+	parentBotId?: string;
+	depth: number;
+	runtimeMode: string;
+	updatedAt: string;
+	lastText?: string;
+};
+
+type Approval = {
+	id: string;
+	botId: string;
+	botTitle: string;
+	method: string;
+	title: string;
+	message?: string;
+	options?: string[];
+	state: string;
+};
+
+type ToolItem = { kind: 'tool'; callId: string; name: string; args?: unknown; output?: string; isError?: boolean; durationMs?: number; phase: string };
+type Item =
+	| { kind: 'user'; text: string }
+	| { kind: 'assistant'; text: string; thinking: string }
+	| ToolItem
+	| { kind: 'approval'; approval: Approval; decided?: 'allowed' | 'denied' }
+	| { kind: 'notice'; level: string; text: string };
+
+const state = {
+	catalog: null as Catalog | null,
+	templates: [] as Template[],
+	bots: [] as Bot[],
+	approvals: [] as Approval[],
+	activeId: null as string | null,
+	items: new Map<string, Item[]>(),
+	ws: null as WebSocket | null,
+	pollTimer: 0,
+	renderQueued: false,
+};
+
+function token(): string {
+	try {
+		return localStorage.getItem('tmux-web-token') || '';
+	} catch {
+		return '';
+	}
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+	const res = await fetch(path, {
+		...init,
+		headers: {
+			'content-type': 'application/json',
+			Authorization: `Bearer ${token()}`,
+			...(init?.headers || {}),
+		},
+	});
+	const text = await res.text();
+	const data = text ? JSON.parse(text) : null;
+	if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+	return data as T;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+	const node = document.createElement(tag);
+	if (cls) node.className = cls;
+	if (text !== undefined) node.textContent = text;
+	return node;
+}
+
+function statusColor(status: string): string {
+	if (status === 'running') return 'var(--panel-success)';
+	if (status === 'waiting_approval' || status === 'waiting_input') return '#e0a23c';
+	if (status === 'failed') return 'var(--panel-danger, #e5534b)';
+	if (status === 'completed') return 'var(--panel-accent)';
+	if (status === 'cancelled') return 'var(--panel-muted)';
+	return 'var(--panel-muted)';
+}
+
+// ── sidebar ────────────────────────────────────────────────────────────────
+function buildSidebar(): { list: HTMLElement; badge: HTMLElement } {
+	const section = el('div', 'bots-section');
+	section.id = 'bots-section';
+	const head = el('div', 'bots-head');
+	const title = el('span', 'bots-title', 'Bots');
+	const badge = el('span', 'bots-badge');
+	badge.hidden = true;
+	title.appendChild(badge);
+	const actions = el('span', 'bots-head-actions');
+	const templatesBtn = el('button', 'bots-icon-btn', '⚙');
+	templatesBtn.title = 'Bot templates';
+	templatesBtn.onclick = () => void openTemplates();
+	const newBtn = el('button', 'bots-icon-btn', '+');
+	newBtn.title = 'New bot from template';
+	newBtn.onclick = () => void openNewBot();
+	actions.append(templatesBtn, newBtn);
+	head.append(title, actions);
+	const list = el('div', 'bots-list');
+	list.id = 'bots-list';
+	section.append(head, list);
+	const sidebar = document.querySelector('.sidebar');
+	const footer = document.querySelector('.sidebar-footer');
+	if (sidebar) sidebar.insertBefore(section, footer || null);
+	return { list, badge };
+}
+
+let sidebarList: HTMLElement | null = null;
+let inboxBadge: HTMLElement | null = null;
+
+function renderSidebar(): void {
+	if (!sidebarList) return;
+	sidebarList.textContent = '';
+	const groups = new Map<string, Bot[]>();
+	for (const bot of state.bots) {
+		if (bot.parentBotId) continue; // children are shown under their parent
+		const key = bot.projectPath;
+		if (!groups.has(key)) groups.set(key, []);
+		groups.get(key)!.push(bot);
+	}
+	if (groups.size === 0) {
+		sidebarList.appendChild(el('div', 'bots-empty', 'No bots yet'));
+	}
+	for (const [project, bots] of groups) {
+		const group = el('div', 'bots-group');
+		const label = el('div', 'bots-group-label', project.replace(/^.*\//, '') || project);
+		label.title = project;
+		group.appendChild(label);
+		for (const bot of bots) {
+			group.appendChild(botRow(bot));
+			for (const child of state.bots.filter((b) => b.parentBotId === bot.id)) {
+				const row = botRow(child);
+				row.classList.add('bots-row-child');
+				group.appendChild(row);
+			}
+		}
+		sidebarList.appendChild(group);
+	}
+	const pending = state.approvals.length;
+	if (inboxBadge) {
+		inboxBadge.hidden = pending === 0;
+		inboxBadge.textContent = String(pending);
+	}
+	const count = document.getElementById('bv-inbox-count');
+	if (count) count.textContent = pending ? `(${pending})` : '';
+}
+
+function botRow(bot: Bot): HTMLElement {
+	const row = el('div', 'bots-row');
+	row.dataset.botId = bot.id;
+	if (bot.id === state.activeId) row.classList.add('active');
+	const dot = el('span', 'bots-dot');
+	dot.style.background = statusColor(bot.status);
+	const name = el('span', 'bots-name', bot.title);
+	const meta = el('span', 'bots-meta', bot.status.replace(/_/g, ' '));
+	row.append(dot, name, meta);
+	row.onclick = () => void openBot(bot.id);
+	return row;
+}
+
+// ── main view ──────────────────────────────────────────────────────────────
+function buildView(): void {
+	const view = el('div', 'bots-view');
+	view.id = 'bots-view';
+	view.hidden = true;
+	const head = el('div', 'bots-view-head');
+	const titleWrap = el('div', 'bv-title');
+	const dot = el('span', 'bots-dot');
+	dot.id = 'bv-dot';
+	const title = el('span', 'bv-title-text');
+	title.id = 'bv-title';
+	const status = el('span', 'bv-status');
+	status.id = 'bv-status';
+	titleWrap.append(dot, title, status);
+	const actions = el('div', 'bv-actions');
+	const inbox = el('button', 'btn', 'Needs you ');
+	const inboxCount = el('span');
+	inboxCount.id = 'bv-inbox-count';
+	inbox.appendChild(inboxCount);
+	inbox.onclick = () => void openInbox();
+	const resume = el('button', 'btn', 'Resume');
+	resume.onclick = () => void withActive((id) => api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true)));
+	const stop = el('button', 'btn danger', 'Stop');
+	stop.onclick = () => void withActive((id) => api(`/api/bots/${id}/stop`, { method: 'POST' }).then(() => refresh(true)));
+	const del = el('button', 'btn', 'Delete');
+	del.onclick = () => {
+		if (!state.activeId) return;
+		if (!confirm('Delete this bot and its session?')) return;
+		void api(`/api/bots/${state.activeId}`, { method: 'DELETE' }).then(() => {
+			closeBot();
+			void refresh(true);
+		});
+	};
+	const close = el('button', 'btn', '✕');
+	close.onclick = () => closeBot();
+	actions.append(inbox, resume, stop, del, close);
+	head.append(titleWrap, actions);
+
+	const messages = el('div', 'bots-messages');
+	messages.id = 'bots-messages';
+
+	const composer = el('div', 'bots-composer');
+	const input = el('textarea');
+	input.id = 'bots-input';
+	input.rows = 1;
+	input.placeholder = 'Message the bot…  (Enter to send, Shift+Enter for newline)';
+	input.onkeydown = (event) => {
+		if (event.key === 'Enter' && !event.shiftKey) {
+			event.preventDefault();
+			void sendInput();
+		}
+	};
+	const send = el('button', 'btn primary', 'Send');
+	send.onclick = () => void sendInput();
+	composer.append(input, send);
+
+	view.append(head, messages, composer);
+	document.querySelector('.main-area')?.appendChild(view);
+
+	document.getElementById('bots-modal') || buildModal();
+}
+
+async function sendInput(): Promise<void> {
+	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
+	if (!input || !state.activeId || !input.value.trim()) return;
+	const text = input.value;
+	input.value = '';
+	try {
+		await api(`/api/bots/${state.activeId}/input`, { method: 'POST', body: JSON.stringify({ text }) });
+	} catch (error) {
+		pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) });
+	}
+}
+
+function withActive(fn: (id: string) => Promise<unknown>): void {
+	if (!state.activeId) return;
+	fn(state.activeId).catch((error) => pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) }));
+}
+
+function closeBot(): void {
+	state.activeId = null;
+	const view = document.getElementById('bots-view');
+	if (view) view.hidden = true;
+	try {
+		state.ws?.close();
+	} catch {
+		/* ignore */
+	}
+	state.ws = null;
+	renderSidebar();
+	const placeholder = document.getElementById('main-placeholder');
+	if (placeholder) placeholder.style.display = '';
+}
+
+async function openBot(id: string): Promise<void> {
+	state.activeId = id;
+	state.items.set(id, []);
+	const view = document.getElementById('bots-view');
+	if (view) view.hidden = false;
+	const placeholder = document.getElementById('main-placeholder');
+	if (placeholder) placeholder.style.display = 'none';
+	const terminal = document.getElementById('terminal-container') as HTMLElement | null;
+	if (terminal) terminal.style.display = 'none';
+	const editor = document.getElementById('file-editor') as HTMLElement | null;
+	if (editor) editor.style.display = 'none';
+	renderSidebar();
+	renderTranscript();
+	try {
+		state.ws?.close();
+	} catch {
+		/* ignore */
+	}
+	const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+	const ws = new WebSocket(`${proto}//${location.host}/ws/bots/${encodeURIComponent(id)}?token=${encodeURIComponent(token())}`);
+	state.ws = ws;
+	ws.onmessage = (event) => {
+		try {
+			handleEvent(JSON.parse(String(event.data)));
+		} catch {
+			/* ignore */
+		}
+	};
+	ws.onclose = () => {
+		if (state.activeId === id) {
+			setTimeout(() => {
+				if (state.activeId === id) void refresh(true);
+			}, 1500);
+		}
+	};
+	await refresh(true);
+}
+
+function activeBot(): Bot | null {
+	return state.bots.find((b) => b.id === state.activeId) || null;
+}
+
+function updateHeader(): void {
+	const bot = activeBot();
+	if (!bot) return;
+	const title = document.getElementById('bv-title');
+	const status = document.getElementById('bv-status');
+	const dot = document.getElementById('bv-dot') as HTMLElement | null;
+	if (title) title.textContent = bot.title;
+	if (status) status.textContent = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
+	if (dot) dot.style.background = statusColor(bot.status);
+}
+
+// ── transcript ─────────────────────────────────────────────────────────────
+function pushItem(item: Item, botId = state.activeId): void {
+	if (!botId) return;
+	const list = state.items.get(botId) || [];
+	list.push(item);
+	state.items.set(botId, list);
+	if (botId === state.activeId) scheduleRender();
+}
+
+function scheduleRender(): void {
+	if (state.renderQueued) return;
+	state.renderQueued = true;
+	requestAnimationFrame(() => {
+		state.renderQueued = false;
+		renderTranscript();
+	});
+}
+
+function renderTranscript(): void {
+	const box = document.getElementById('bots-messages');
+	if (!box || !state.activeId) return;
+	const items = state.items.get(state.activeId) || [];
+	box.textContent = '';
+	let lastAssistant: HTMLElement | null = null;
+	for (const item of items) {
+		if (item.kind === 'user') {
+			const bubble = el('div', 'bv-msg bv-user');
+			bubble.textContent = item.text;
+			box.appendChild(bubble);
+			lastAssistant = null;
+		} else if (item.kind === 'assistant') {
+			const wrap = el('div', 'bv-msg bv-assistant');
+			if (item.thinking) {
+				const details = el('details', 'bv-thinking');
+				details.appendChild(el('summary', undefined, 'thinking'));
+				details.appendChild(el('div', undefined, item.thinking));
+				wrap.appendChild(details);
+			}
+			const body = el('div', 'bv-text');
+			body.textContent = item.text;
+			wrap.appendChild(body);
+			box.appendChild(wrap);
+			lastAssistant = body;
+		} else if (item.kind === 'tool') {
+			box.appendChild(renderTool(item));
+			lastAssistant = null;
+		} else if (item.kind === 'approval') {
+			box.appendChild(renderApproval(item));
+			lastAssistant = null;
+		} else if (item.kind === 'notice') {
+			const notice = el('div', `bv-notice bv-notice-${item.level}`, item.text);
+			box.appendChild(notice);
+		}
+	}
+	if (lastAssistant) lastAssistant.scrollTop = lastAssistant.scrollHeight;
+	box.scrollTop = box.scrollHeight;
+}
+
+function renderTool(item: ToolItem): HTMLElement {
+	const card = el('details', 'bv-tool');
+	card.open = item.phase !== 'end' || Boolean(item.isError);
+	const summary = el('summary');
+	const name = el('span', 'bv-tool-name', item.name);
+	summary.appendChild(name);
+	if (item.phase !== 'end') summary.appendChild(el('span', 'bv-tool-phase', item.phase));
+	if (item.isError) summary.appendChild(el('span', 'bv-tool-error', 'error'));
+	if (typeof item.durationMs === 'number') summary.appendChild(el('span', 'bv-tool-meta', `${Math.round(item.durationMs)}ms`));
+	card.appendChild(summary);
+	if (item.args !== undefined) {
+		const pre = el('pre', 'bv-pre');
+		pre.textContent = typeof item.args === 'string' ? item.args : JSON.stringify(item.args, null, 2);
+		card.appendChild(pre);
+	}
+	if (item.output) {
+		const pre = el('pre', 'bv-pre bv-output');
+		pre.textContent = item.output;
+		card.appendChild(pre);
+	}
+	return card;
+}
+
+function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement {
+	const card = el('div', 'bv-approval');
+	const approval = item.approval;
+	card.appendChild(el('div', 'bv-approval-title', approval.title));
+	if (approval.message) card.appendChild(el('pre', 'bv-pre', approval.message));
+	if (item.decided) {
+		card.appendChild(el('div', 'bv-approval-decided', item.decided === 'allowed' ? 'Allowed' : 'Denied'));
+		return card;
+	}
+	const reason = el('input', 'bv-reason');
+	reason.placeholder = 'reason (optional)';
+	const actions = el('div', 'bv-approval-actions');
+	const allow = el('button', 'btn primary', 'Allow');
+	const deny = el('button', 'btn danger', 'Deny');
+	const decide = async (value: boolean): Promise<void> => {
+		try {
+			await api(`/api/bots/${approval.botId}/approve`, {
+				method: 'POST',
+				body: JSON.stringify({ requestId: approval.id, allow: value, reason: reason.value || undefined }),
+			});
+			item.decided = value ? 'allowed' : 'denied';
+			scheduleRender();
+			void refresh(true);
+		} catch (error) {
+			pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) });
+		}
+	};
+	allow.onclick = () => void decide(true);
+	deny.onclick = () => void decide(false);
+	actions.append(reason, allow, deny);
+	card.appendChild(actions);
+	return card;
+}
+
+// ── websocket events ───────────────────────────────────────────────────────
+function handleEvent(event: Record<string, unknown>): void {
+	const type = String(event.type || '');
+	const botId = state.activeId;
+	if (!botId) return;
+	const items = state.items.get(botId) || [];
+	if (type === 'snapshot') {
+		state.items.set(botId, []);
+	} else if (type === 'user') {
+		pushItem({ kind: 'user', text: String(event.text || '') });
+	} else if (type === 'status') {
+		const bot = activeBot();
+		if (bot) bot.status = String(event.status || bot.status);
+		updateHeader();
+		void refreshBotsOnly();
+	} else if (type === 'message') {
+		const message = event.message as Record<string, unknown> | undefined;
+		if (!message) return;
+		const role = String(message.role || '');
+		if (role !== 'assistant') return;
+		const text = contentText(message);
+		const thinking = contentThinking(message);
+		const last = items[items.length - 1];
+		if (last && last.kind === 'assistant') {
+			last.text = text || last.text;
+			last.thinking = thinking || last.thinking;
+		} else {
+			items.push({ kind: 'assistant', text, thinking });
+		}
+		state.items.set(botId, items);
+		scheduleRender();
+	} else if (type === 'delta') {
+		const kind = String(event.kind || '');
+		const delta = String(event.delta || '');
+		let last = items[items.length - 1];
+		if (!last || last.kind !== 'assistant') {
+			items.push({ kind: 'assistant', text: '', thinking: '' });
+			last = items[items.length - 1];
+		}
+		if (last.kind === 'assistant') {
+			if (kind === 'text') last.text += delta;
+			else if (kind === 'thinking') last.thinking += delta;
+		}
+		state.items.set(botId, items);
+		scheduleRender();
+	} else if (type === 'tool') {
+		const callId = String(event.callId || '');
+		const existing = items.find((item): item is ToolItem => item.kind === 'tool' && item.callId === callId);
+		const phase = String(event.phase || 'start');
+		if (existing) {
+			existing.phase = phase;
+			if (phase === 'update' && event.output) existing.output = String(event.output);
+			if (phase === 'end') {
+				if (event.output) existing.output = String(event.output);
+				existing.isError = event.isError === true;
+				if (typeof event.durationMs === 'number') existing.durationMs = event.durationMs;
+			}
+		} else {
+			items.push({
+				kind: 'tool',
+				callId,
+				name: String(event.name || 'tool'),
+				args: event.args,
+				output: event.output ? String(event.output) : undefined,
+				isError: event.isError === true,
+				durationMs: typeof event.durationMs === 'number' ? event.durationMs : undefined,
+				phase,
+			});
+		}
+		state.items.set(botId, items);
+		scheduleRender();
+	} else if (type === 'approval') {
+		const approval = event.approval as Approval | undefined;
+		if (!approval) return;
+		const records = items as Item[];
+		for (let i = records.length - 1; i >= 0; i--) {
+			const item = records[i];
+			if (item.kind === 'approval' && item.approval.id === approval.id) {
+				item.approval = approval;
+				if (approval.state !== 'pending') item.decided = approval.state === 'allowed' ? 'allowed' : 'denied';
+				state.items.set(botId, records);
+				scheduleRender();
+				return;
+			}
+		}
+		records.push({ kind: 'approval', approval });
+		state.items.set(botId, records);
+		scheduleRender();
+	} else if (type === 'notice') {
+		pushItem({ kind: 'notice', level: String(event.level || 'info'), text: String(event.text || '') });
+	}
+}
+
+function contentText(message: Record<string, unknown>): string {
+	const content = message.content;
+	if (!Array.isArray(content)) return String(message.text || '');
+	return content
+		.map((block) => (block && typeof block === 'object' && (block as { type?: string }).type === 'text' ? String((block as { text?: string }).text || '') : ''))
+		.join('');
+}
+
+function contentThinking(message: Record<string, unknown>): string {
+	const content = message.content;
+	if (!Array.isArray(content)) return '';
+	return content
+		.map((block) => (block && typeof block === 'object' && (block as { type?: string }).type === 'thinking' ? String((block as { thinking?: string }).thinking || '') : ''))
+		.join('');
+}
+
+// ── data refresh ───────────────────────────────────────────────────────────
+async function refresh(deep = false): Promise<void> {
+	try {
+		const [bots, approvals] = await Promise.all([api<Bot[]>('/api/bots'), api<Approval[]>('/api/bots/approvals')]);
+		state.bots = bots;
+		state.approvals = approvals;
+		renderSidebar();
+		updateHeader();
+		if (deep && state.activeId) {
+			const list = await api<Record<string, unknown>[]>(`/api/bots/${state.activeId}/events?limit=300`);
+			replay(list);
+		}
+	} catch (error) {
+		/* keep the UI quiet when the hub is briefly unreachable */
+	}
+}
+
+async function refreshBotsOnly(): Promise<void> {
+	try {
+		state.bots = await api<Bot[]>('/api/bots');
+		renderSidebar();
+	} catch {
+		/* ignore */
+	}
+}
+
+function replay(events: Record<string, unknown>[]): void {
+	if (!state.activeId) return;
+	state.items.set(state.activeId, []);
+	for (const event of events) handleEvent(event);
+	renderTranscript();
+}
+
+// ── modals ─────────────────────────────────────────────────────────────────
+function buildModal(): void {
+	const modal = el('div', 'bots-modal');
+	modal.id = 'bots-modal';
+	modal.hidden = true;
+	const card = el('div', 'bots-modal-card');
+	const head = el('div', 'bots-modal-head');
+	const title = el('span');
+	title.id = 'bots-modal-title';
+	const close = el('button', 'btn', '✕');
+	close.onclick = () => closeModal();
+	head.append(title, close);
+	const body = el('div', 'bots-modal-body');
+	body.id = 'bots-modal-body';
+	card.append(head, body);
+	modal.appendChild(card);
+	modal.onclick = (event) => {
+		if (event.target === modal) closeModal();
+	};
+	document.body.appendChild(modal);
+}
+
+function openModal(title: string): HTMLElement {
+	const modal = document.getElementById('bots-modal') as HTMLElement | null;
+	const heading = document.getElementById('bots-modal-title');
+	const body = document.getElementById('bots-modal-body');
+	if (!modal || !body) throw new Error('modal missing');
+	if (heading) heading.textContent = title;
+	body.textContent = '';
+	modal.hidden = false;
+	return body;
+}
+
+function closeModal(): void {
+	const modal = document.getElementById('bots-modal') as HTMLElement | null;
+	if (modal) modal.hidden = true;
+}
+
+async function ensureCatalog(): Promise<Catalog> {
+	if (!state.catalog) state.catalog = await api<Catalog>('/api/bots/catalog');
+	return state.catalog;
+}
+
+async function ensureTemplates(): Promise<Template[]> {
+	state.templates = await api<Template[]>('/api/bots/templates');
+	return state.templates;
+}
+
+// ── template editor ────────────────────────────────────────────────────────
+async function openTemplates(): Promise<void> {
+	const body = openModal('Bot templates');
+	const [catalog, templates] = await Promise.all([ensureCatalog(), ensureTemplates()]);
+	const list = el('div', 'bv-template-list');
+	for (const template of templates) {
+		const row = el('div', 'bv-template-row');
+		row.appendChild(el('span', 'bv-template-name', template.manifest.name));
+		row.appendChild(el('span', 'bv-template-desc', template.manifest.description || ''));
+		const edit = el('button', 'btn', 'Edit');
+		edit.onclick = () => renderTemplateForm(body, catalog, template);
+		const del = el('button', 'btn danger', 'Delete');
+		del.onclick = () => {
+			if (!confirm(`Delete template ${template.manifest.name}?`)) return;
+			void api(`/api/bots/templates/${template.id}`, { method: 'DELETE' }).then(() => openTemplates());
+		};
+		const actions = el('span', 'bv-template-actions');
+		actions.append(edit, del);
+		row.appendChild(actions);
+		list.appendChild(row);
+	}
+	if (templates.length === 0) list.appendChild(el('div', 'bots-empty', 'No templates yet'));
+	body.appendChild(list);
+	const create = el('button', 'btn primary', 'New template');
+	create.onclick = () => renderTemplateForm(body, catalog, null);
+	body.appendChild(create);
+}
+
+function checkboxList(
+	title: string,
+	entries: { id: string; label: string; hint?: string }[],
+	selected: string[],
+): { element: HTMLElement; get: () => string[] } {
+	const wrap = el('div', 'bv-field');
+	wrap.appendChild(el('label', 'bv-label', title));
+	const grid = el('div', 'bv-check-grid');
+	const boxes: { id: string; input: HTMLInputElement }[] = [];
+	for (const entry of entries) {
+		const label = el('label', 'bv-check');
+		const input = document.createElement('input');
+		input.type = 'checkbox';
+		input.checked = selected.includes(entry.id);
+		label.append(input, el('span', undefined, entry.label));
+		if (entry.hint) label.title = entry.hint;
+		grid.appendChild(label);
+		boxes.push({ id: entry.id, input });
+	}
+	wrap.appendChild(grid);
+	return { element: wrap, get: () => boxes.filter((b) => b.input.checked).map((b) => b.id) };
+}
+
+function renderTemplateForm(body: HTMLElement, catalog: Catalog, template: Template | null): void {
+	body.textContent = '';
+	const m: Manifest = template ? JSON.parse(JSON.stringify(template.manifest)) : { name: 'new-bot', description: '' };
+
+	const nameInput = el('input', 'bv-input');
+	nameInput.value = m.name;
+	nameInput.placeholder = 'Template name';
+	const descInput = el('input', 'bv-input');
+	descInput.value = m.description || '';
+	descInput.placeholder = 'One line description';
+	const systemArea = el('textarea', 'bv-textarea');
+	systemArea.rows = 6;
+	systemArea.value = m.system || '';
+	systemArea.placeholder = 'System prompt for this bot (written to SYSTEM.md)';
+
+	const skills = checkboxList(
+		'Skills',
+		catalog.skills.map((s) => ({ id: s.id, label: s.name, hint: s.description })),
+		m.skills || [],
+	);
+	const extensions = checkboxList(
+		'Extensions (Pi builtins + library)',
+		catalog.extensions.map((e) => ({ id: e.id, label: `${e.name}${e.kind === 'builtin' ? ' (builtin)' : ''}`, hint: e.description })),
+		(m.extensions || []).map((e) => e.replace(/^.*\//, '').replace(/\.(js|ts)$/, '')),
+	);
+	const prompts = checkboxList('Prompt templates', catalog.prompts.map((p) => ({ id: p.id, label: p.name })), m.prompts || []);
+	const mcpSelect = el('select', 'bv-input');
+	mcpSelect.appendChild(new Option('none', ''));
+	for (const preset of catalog.mcp) mcpSelect.appendChild(new Option(preset.name, preset.id));
+	if (m.mcp) mcpSelect.value = catalog.mcp.find((p) => JSON.stringify(p.servers) === JSON.stringify(m.mcp?.mcpServers))?.id || '';
+
+	const toolsWrap = el('div', 'bv-field');
+	toolsWrap.appendChild(el('label', 'bv-label', 'Tools (allow list; deny always blocks)'));
+	const toolsGrid = el('div', 'bv-check-grid');
+	const toolBoxes: { name: string; input: HTMLInputElement }[] = [];
+	for (const tool of catalog.tools) {
+		const label = el('label', 'bv-check');
+		const input = document.createElement('input');
+		input.type = 'checkbox';
+		input.checked = (m.tools?.allow || []).includes(tool.name) || (!m.tools?.allow?.length && ['read', 'grep', 'find', 'ls', 'edit', 'write', 'bash'].includes(tool.name));
+		label.append(input, el('span', undefined, tool.name));
+		toolsGrid.appendChild(label);
+		toolBoxes.push({ name: tool.name, input });
+	}
+	toolsWrap.appendChild(toolsGrid);
+	const denyInput = el('input', 'bv-input');
+	denyInput.value = (m.tools?.deny || []).join(', ');
+	denyInput.placeholder = 'Always deny (comma separated), e.g. bash, write';
+
+	const packagesArea = el('textarea', 'bv-textarea');
+	packagesArea.rows = 2;
+	packagesArea.value = (m.packages || []).join('\n');
+	packagesArea.placeholder = 'Pi packages, one per line (npm:@scope/pkg@1.2.3, git:..., ./path)';
+
+	const modelSelect = el('select', 'bv-input');
+	modelSelect.appendChild(new Option('default (Pi settings)', ''));
+	for (const model of catalog.models) modelSelect.appendChild(new Option(`${model.provider}/${model.model}`, `${model.provider}\n${model.model}`));
+	if (m.model?.provider && m.model?.id) modelSelect.value = `${m.model.provider}\n${m.model.id}`;
+
+	const thinkingSelect = el('select', 'bv-input');
+	for (const level of ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) thinkingSelect.appendChild(new Option(level || 'default', level));
+	if (m.model?.thinking) thinkingSelect.value = m.model.thinking;
+
+	const modeSelect = el('select', 'bv-input');
+	for (const mode of ['supervised', 'auto-accept-edits', 'full-access']) modeSelect.appendChild(new Option(mode, mode));
+	modeSelect.value = m.permissions?.runtimeMode || 'supervised';
+
+	const projectSelect = el('select', 'bv-input');
+	projectSelect.appendChild(new Option('ignore project .pi (recommended)', 'ignore'));
+	projectSelect.appendChild(new Option('inherit project .pi (needs trust)', 'inherit'));
+	projectSelect.value = m.projectResources || 'ignore';
+
+	const orchLabel = el('label', 'bv-check');
+	const orchInput = document.createElement('input');
+	orchInput.type = 'checkbox';
+	orchInput.checked = Boolean(m.orchestrator);
+	orchLabel.append(orchInput, el('span', undefined, 'Super bot: gets orchestration tools (create/stop/status child bots)'));
+
+	const field = (label: string, node: HTMLElement): HTMLElement => {
+		const wrap = el('div', 'bv-field');
+		wrap.appendChild(el('label', 'bv-label', label));
+		wrap.appendChild(node);
+		return wrap;
+	};
+
+	body.append(
+		field('Name', nameInput),
+		field('Description', descInput),
+		field('System prompt', systemArea),
+		skills.element,
+		extensions.element,
+		prompts.element,
+		field('MCP preset', mcpSelect),
+		toolsWrap,
+		field('Always deny tools', denyInput),
+		field('Packages', packagesArea),
+		field('Model', modelSelect),
+		field('Thinking level', thinkingSelect),
+		field('Approval mode', modeSelect),
+		field('Project resources', projectSelect),
+		orchLabel,
+	);
+
+	const save = el('button', 'btn primary', template ? 'Save template' : 'Create template');
+	save.onclick = async () => {
+		const [provider, modelId] = modelSelect.value.split('\n');
+		const mcp = catalog.mcp.find((p) => p.id === mcpSelect.value);
+		const manifest: Manifest = {
+			name: nameInput.value.trim() || 'bot',
+			description: descInput.value.trim() || undefined,
+			system: systemArea.value.trim() || undefined,
+			skills: skills.get(),
+			extensions: extensions.get().map((id) => (id.startsWith('builtin:') ? id : id)),
+			prompts: prompts.get(),
+			packages: packagesArea.value.split('\n').map((s) => s.trim()).filter(Boolean),
+			mcp: mcp ? { mcpServers: mcp.servers } : undefined,
+			tools: {
+				allow: toolBoxes.filter((t) => t.input.checked).map((t) => t.name),
+				deny: denyInput.value.split(',').map((s) => s.trim()).filter(Boolean),
+			},
+			model: provider ? { provider, id: modelId, thinking: thinkingSelect.value || undefined } : undefined,
+			permissions: { runtimeMode: modeSelect.value },
+			projectResources: projectSelect.value === 'inherit' ? 'inherit' : 'ignore',
+			orchestrator: orchInput.checked || undefined,
+		};
+		try {
+			await api('/api/bots/templates', {
+				method: 'POST',
+				body: JSON.stringify({ id: template?.id, manifest }),
+			});
+			closeModal();
+			await openTemplates();
+		} catch (error) {
+			alert(error instanceof Error ? error.message : String(error));
+		}
+	};
+	body.appendChild(save);
+}
+
+// ── new bot ────────────────────────────────────────────────────────────────
+async function openNewBot(): Promise<void> {
+	const body = openModal('New bot');
+	const templates = await ensureTemplates();
+	if (templates.length === 0) {
+		body.appendChild(el('div', 'bots-empty', 'Create a template first (⚙).'));
+		return;
+	}
+	const templateSelect = el('select', 'bv-input');
+	for (const template of templates) templateSelect.appendChild(new Option(template.manifest.name, template.id));
+	const titleInput = el('input', 'bv-input');
+	titleInput.placeholder = 'Title (defaults to template name)';
+	const pathInput = el('input', 'bv-input');
+	pathInput.placeholder = '/path/to/project';
+	const lastProject = state.bots[0]?.projectPath || '';
+	pathInput.value = lastProject;
+	const isolation = el('select', 'bv-input');
+	isolation.appendChild(new Option('shared — run in the project folder', 'shared'));
+	isolation.appendChild(new Option('worktree — isolated git worktree', 'worktree'));
+
+	body.append(
+		fieldWrap('Template', templateSelect),
+		fieldWrap('Title', titleInput),
+		fieldWrap('Project path', pathInput),
+		fieldWrap('Workspace', isolation),
+	);
+	const create = el('button', 'btn primary', 'Create bot');
+	create.onclick = async () => {
+		try {
+			const created = await api<Bot>('/api/bots', {
+				method: 'POST',
+				body: JSON.stringify({
+					templateId: templateSelect.value,
+					title: titleInput.value.trim() || undefined,
+					projectPath: pathInput.value.trim() || undefined,
+					isolation: isolation.value,
+				}),
+			});
+			closeModal();
+			await refresh(true);
+			await openBot(created.id);
+		} catch (error) {
+			alert(error instanceof Error ? error.message : String(error));
+		}
+	};
+	body.appendChild(create);
+}
+
+function fieldWrap(label: string, node: HTMLElement): HTMLElement {
+	const wrap = el('div', 'bv-field');
+	wrap.appendChild(el('label', 'bv-label', label));
+	wrap.appendChild(node);
+	return wrap;
+}
+
+// ── inbox ──────────────────────────────────────────────────────────────────
+async function openInbox(): Promise<void> {
+	const body = openModal('Needs you');
+	state.approvals = await api<Approval[]>('/api/bots/approvals');
+	if (state.approvals.length === 0) {
+		body.appendChild(el('div', 'bots-empty', 'Nothing waiting.'));
+		return;
+	}
+	for (const approval of state.approvals) {
+		const card = el('div', 'bv-approval');
+		card.appendChild(el('div', 'bv-approval-title', `${approval.botTitle}: ${approval.title}`));
+		if (approval.message) card.appendChild(el('pre', 'bv-pre', approval.message));
+		const reason = el('input', 'bv-reason');
+		reason.placeholder = 'reason (optional)';
+		const actions = el('div', 'bv-approval-actions');
+		const allow = el('button', 'btn primary', 'Allow');
+		const deny = el('button', 'btn danger', 'Deny');
+		const decide = async (value: boolean): Promise<void> => {
+			await api(`/api/bots/${approval.botId}/approve`, {
+				method: 'POST',
+				body: JSON.stringify({ requestId: approval.id, allow: value, reason: reason.value || undefined }),
+			});
+			await refresh(true);
+			await openInbox();
+		};
+		allow.onclick = () => void decide(true);
+		deny.onclick = () => void decide(false);
+		actions.append(reason, allow, deny);
+		card.appendChild(actions);
+		body.appendChild(card);
+	}
+}
+
+// ── init ───────────────────────────────────────────────────────────────────
+export function initBots(): void {
+	if (document.getElementById('bots-section')) return;
+	const sidebar = buildSidebar();
+	sidebarList = sidebar.list;
+	inboxBadge = sidebar.badge;
+	buildView();
+	// Clicking a terminal session leaves the bots view.
+	document.addEventListener(
+		'click',
+		(event) => {
+			const target = event.target as HTMLElement | null;
+			if (!target) return;
+			if (target.closest('.session-item') && state.activeId) closeBot();
+		},
+		true,
+	);
+	void refresh(true);
+	state.pollTimer = window.setInterval(() => {
+		if (!document.hidden) void refresh();
+	}, 6000);
+	window.addEventListener('beforeunload', () => window.clearInterval(state.pollTimer));
+}
