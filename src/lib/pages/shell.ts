@@ -272,8 +272,9 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-mode-btn[data-mode="parent-supervised"] { color: var(--panel-accent); }
   .bv-mode-btn[data-mode="full-access"] { color: #e0a23c; border-color: color-mix(in srgb, #e0a23c 45%, var(--panel-border)); }
   .bv-mode-menu {
-    position: absolute; right: 0; top: calc(100% + 6px); z-index: 20;
-    width: 320px; background: var(--panel-bg); border: 1px solid var(--panel-border);
+    position: absolute; right: 12px; top: 46px; z-index: 20;
+    width: min(320px, calc(100vw - 24px));
+    background: var(--panel-bg); border: 1px solid var(--panel-border);
     border-radius: 10px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.35);
   }
@@ -975,7 +976,16 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-actions .btn { padding: 0 11px; font-size: 11.5px; }
     .bv-actions .bv-mode-btn { width: 32px; padding: 0; }
     .bv-actions .bv-mode-btn svg { width: 16px; height: 16px; }
-    .bv-mode-menu { position: fixed; left: 10px; right: 10px; top: auto; bottom: 10px; width: auto; max-height: 60vh; overflow-y: auto; }
+    .bv-mode-menu {
+      /* Full-width bottom sheet: anything less leaves a strip of the composer
+         (and its placeholder) visible around the panel. */
+      position: fixed; left: 0; right: 0; top: auto; bottom: 0;
+      width: auto; max-height: 60vh; overflow-y: auto;
+      border-radius: 12px 12px 0 0;
+      border-left: none; border-right: none; border-bottom: none;
+      padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+      box-shadow: 0 -8px 28px rgba(0,0,0,0.45);
+    }
     .bots-messages { padding: 10px; }
     .bv-msg { max-width: 100%; }
     /* Keep the field clear of the home-indicator gesture bar. */

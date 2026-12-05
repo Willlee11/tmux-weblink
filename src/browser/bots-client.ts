@@ -294,9 +294,15 @@ function buildView(): void {
 		event.stopPropagation();
 		setModeMenuOpen(modeMenu.hidden);
 	};
-	modeWrap.append(modeBtn, modeMenu);
+	// The menu is a sibling of the transcript and the composer, not a child of the
+	// scrolling action row: on iOS a `-webkit-overflow-scrolling` ancestor makes a
+	// fixed child paint under later siblings, which let the composer show through
+	// the sheet. It also keeps the dropdown from being clipped by that row.
+	modeWrap.append(modeBtn);
 	document.addEventListener('click', (event) => {
-		if (!modeWrap.contains(event.target as Node)) setModeMenuOpen(false);
+		const target = event.target as Node | null;
+		if (!target) return;
+		if (!modeWrap.contains(target) && !modeMenu.contains(target)) setModeMenuOpen(false);
 	});
 	const allowAll = el('button', 'btn', 'Allow all');
 	allowAll.id = 'bv-allow-all';
@@ -413,7 +419,7 @@ function buildView(): void {
 	});
 	composerWrap.append(composerError, composer);
 
-	view.append(head, messages, jump, composerWrap);
+	view.append(head, messages, jump, composerWrap, modeMenu);
 	document.querySelector('.main-area')?.appendChild(view);
 
 	document.getElementById('bots-modal') || buildModal();
