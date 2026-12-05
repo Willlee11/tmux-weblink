@@ -384,3 +384,29 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 已实现范围：模板/实例 CRUD、Pi RPC 会话、事件流（WS `/ws/bots/:id`）、审批、停止/恢复/删除、worktree 隔离、编排工具（create/list/status/message/wait/result/stop/approvals/approve）、深度 4 与每项目并发 8 的限制、成本为 0 的本地事件日志回放。
 
 尚未实现（M2 剩余）：Needs-you 的"同类批量批准"、diff/合并 UI、预算告警、模板导入导出。
+
+---
+
+## 17. 数据存放与升级安全
+
+模板是用户内容，**永远不放在 npm 包里**（包目录只有代码）。默认位置：
+
+```
+<dataRoot>/bots/
+  templates/<id>.json          # 模板正文
+  templates/.history/<id>/     # 每次编辑/删除前的快照（保留最近 10 份）
+  instances.json + instances/  # bot 实例与会话
+  library/                     # 技能/扩展/prompt/MCP 预设（模板引用这里）
+  api-token                    # 编排工具用的内部令牌
+```
+
+- 生产 `<dataRoot>` = `~/.tmux-web`；开发模式 = `~/.dev/.tmux-web`
+- 可用 **`TMUX_WEB_BOTS_DIR`** 固定 bots 目录（例如指向备份盘），dev/prod 切换也不会分叉
+- `npm install -g tmux-weblink@新版本` 与 `systemctl restart` 都不会触碰这些文件
+- 编辑/删除模板会**自动留快照**：`templates/.history/<id>/<时间戳>.json`（可直接复制回去恢复）
+- **导出/导入**（模板编辑器里 Export / Import）：一个 JSON 包含全部模板 + library 文件，用于换机器迁移或灾备；导入时已存在的 library 文件默认保留（不覆盖团队更新的共享技能）
+
+恢复方式（任选）：
+1. UI：模板编辑器 → Import 选择导出的 JSON
+2. 命令行：把 `.history/<id>/` 里最新的一份复制为 `templates/<id>.json`
+3. 整体迁移：`TMUX_WEB_BOTS_DIR=/path/to/backup/bots` 指向备份目录后重启

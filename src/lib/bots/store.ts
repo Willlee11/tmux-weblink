@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, appendFileSync, copyFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { getDataRoot } from '../state-paths.js';
@@ -12,9 +12,13 @@ export class BotStore {
 	readonly token: string;
 
 	constructor(root?: string) {
-		this.root = root || path.join(getDataRoot(), 'bots');
+		// Templates are user content, so the location can be pinned independently of
+		// the dev/prod data root (TMUX_WEB_BOTS_DIR) and always lives outside the
+		// npm package: reinstalling or upgrading never touches it.
+		this.root = root || process.env.TMUX_WEB_BOTS_DIR || path.join(getDataRoot(), 'bots');
 		mkdirSync(this.root, { recursive: true, mode: 0o700 });
 		mkdirSync(path.join(this.root, 'templates'), { recursive: true, mode: 0o700 });
+		mkdirSync(path.join(this.root, 'templates', '.history'), { recursive: true, mode: 0o700 });
 		mkdirSync(path.join(this.root, 'instances'), { recursive: true, mode: 0o700 });
 		this.instancesFile = path.join(this.root, 'instances.json');
 		this.loadInstances();
@@ -66,6 +70,7 @@ export class BotStore {
 		const now = new Date().toISOString();
 		const id = input.id || `${Date.now().toString(36)}-${randomBytes(3).toString('hex')}`;
 		const existing = this.getTemplate(id);
+		if (existing) this.snapshotTemplate(path.join(this.templatesDir(), `${id}.json`), id);
 		const template: Template = {
 			id,
 			manifest: { ...input.manifest, schema: 1 },
@@ -79,8 +84,29 @@ export class BotStore {
 	deleteTemplate(id: string): boolean {
 		const file = path.join(this.templatesDir(), `${id}.json`);
 		if (!existsSync(file)) return false;
+		this.snapshotTemplate(file, id);
 		rmSync(file);
 		return true;
+	}
+
+	/** Copy the current template into .history/<id>/ so an edit or delete is recoverable. */
+	private snapshotTemplate(file: string, id: string): void {
+		try {
+			const dir = path.join(this.templatesDir(), '.history', id);
+			mkdirSync(dir, { recursive: true, mode: 0o700 });
+			const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+			copyFileSync(file, path.join(dir, `${stamp}.json`));
+			const files = readdirSync(dir).sort();
+			for (const old of files.slice(0, Math.max(0, files.length - 10))) rmSync(path.join(dir, old), { force: true });
+		} catch {
+			/* history is best effort */
+		}
+	}
+
+	listTemplateHistory(id: string): string[] {
+		const dir = path.join(this.templatesDir(), '.history', id);
+		if (!existsSync(dir)) return [];
+		return readdirSync(dir).sort();
 	}
 
 	// ── instances ───────────────────────────────────────────────────────────

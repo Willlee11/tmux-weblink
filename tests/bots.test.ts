@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BotStore } from '../src/lib/bots/store.js';
 import { materialize } from '../src/lib/bots/materialize.js';
 import { ORCHESTRATION_TOOLS, resolveResource } from '../src/lib/bots/catalog.js';
 import { getBotStore } from '../src/lib/bots/store.js';
+import { exportBots, importBots } from '../src/lib/bots/transfer.js';
 import type { BotInstance, Template, TemplateManifest } from '../src/lib/bots/types.js';
 
 let root: string;
@@ -123,5 +124,46 @@ describe('resource resolution', () => {
 		expect(resolveResource('skills', 'code-review')).toBe(path.join(libraryRoot, 'skills', 'code-review'));
 		expect(resolveResource('extensions', 'builtin:mcp')).toBe('builtin:mcp');
 		expect(resolveResource('prompts', '/abs/x.md')).toBe('/abs/x.md');
+	});
+});
+
+describe('template durability', () => {
+	it('snapshots a template before overwrite and before delete', () => {
+		const created = store.saveTemplate({ manifest: manifest({ name: 'a' }) });
+		store.saveTemplate({ id: created.id, manifest: manifest({ name: 'b' }) });
+		expect(store.listTemplateHistory(created.id).length).toBe(1);
+		store.deleteTemplate(created.id);
+		expect(store.listTemplateHistory(created.id).length).toBe(2);
+		expect(store.listTemplates()).toHaveLength(0);
+	});
+
+	it('exports templates plus library files and restores them', () => {
+		store.saveTemplate({ manifest: manifest({ name: 'portable' }) });
+		const libraryFile = path.join(store.root, 'library', 'prompts', 'p.md');
+		mkdirSync(path.dirname(libraryFile), { recursive: true });
+		writeFileSync(libraryFile, 'prompt body');
+		const bundle = exportBots(store);
+		expect(bundle.schema).toBe(1);
+		expect(bundle.templates).toHaveLength(1);
+		// a fresh store in a new root can restore everything
+		const otherRoot = mkdtempSync(path.join(os.tmpdir(), 'tw-bots-copy-'));
+		const other = new BotStore(otherRoot);
+		const result = importBots(other, bundle);
+		expect(result.templates).toBe(1);
+		expect(other.listTemplates()[0].manifest.name).toBe('portable');
+		expect(result.files).toBeGreaterThan(0);
+		rmSync(otherRoot, { recursive: true, force: true });
+	});
+
+	it('keeps existing library files unless overwrite is requested', () => {
+		const bundle = { schema: 1 as const, exportedAt: '', templates: [], library: { 'prompts/x.md': 'incoming' } };
+		const target = path.join(store.root, 'library', 'prompts', 'x.md');
+		mkdirSync(path.dirname(target), { recursive: true });
+		writeFileSync(target, 'local');
+		const first = importBots(store, bundle);
+		expect(first.skipped).toBe(1);
+		expect(readFileSync(target, 'utf8')).toBe('local');
+		importBots(store, bundle, { overwriteLibrary: true });
+		expect(readFileSync(target, 'utf8')).toBe('incoming');
 	});
 });

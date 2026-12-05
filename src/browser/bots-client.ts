@@ -675,9 +675,54 @@ async function openTemplates(): Promise<void> {
 	}
 	if (templates.length === 0) list.appendChild(el('div', 'bots-empty', 'No templates yet'));
 	body.appendChild(list);
+	const actions = el('div', 'bv-template-actions');
 	const create = el('button', 'btn primary', 'New template');
 	create.onclick = () => renderTemplateForm(body, catalog, null);
-	body.appendChild(create);
+	const exportBtn = el('button', 'btn', 'Export');
+	exportBtn.title = 'Download templates + library as JSON';
+	exportBtn.onclick = () => {
+		void (async () => {
+			try {
+				const res = await fetch('/api/bots/export', { headers: { Authorization: `Bearer ${token()}` } });
+				if (!res.ok) throw new Error(`HTTP ${res.status}`);
+				const blob = await res.blob();
+				const link = document.createElement('a');
+				link.href = URL.createObjectURL(blob);
+				link.download = `tmux-weblink-bots-${new Date().toISOString().slice(0, 10)}.json`;
+				link.click();
+				setTimeout(() => URL.revokeObjectURL(link.href), 2000);
+			} catch (error) {
+				alert(error instanceof Error ? error.message : String(error));
+			}
+		})();
+	};
+	const importBtn = el('button', 'btn', 'Import');
+	importBtn.title = 'Restore templates from a JSON bundle';
+	importBtn.onclick = () => {
+		const file = document.createElement('input');
+		file.type = 'file';
+		file.accept = 'application/json,.json';
+		file.onchange = () => {
+			const picked = file.files?.[0];
+			if (!picked) return;
+			void (async () => {
+				try {
+					const bundle = JSON.parse(await picked.text());
+					const result = await api<{ templates: number; files: number; skipped: number }>('/api/bots/import', {
+						method: 'POST',
+						body: JSON.stringify(bundle),
+					});
+					alert(`Imported ${result.templates} templates, ${result.files} library files (${result.skipped} kept)`);
+					await openTemplates();
+				} catch (error) {
+					alert(error instanceof Error ? error.message : String(error));
+				}
+			})();
+		};
+		file.click();
+	};
+	actions.append(create, exportBtn, importBtn);
+	body.appendChild(actions);
 }
 
 function checkboxList(

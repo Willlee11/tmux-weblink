@@ -1,5 +1,6 @@
 import type { Hono, MiddlewareHandler } from 'hono';
 import type { BotManager } from './manager.js';
+import { exportBots, importBots, type BotsBundle } from './transfer.js';
 
 type Guard = () => MiddlewareHandler;
 
@@ -40,6 +41,23 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		try {
 			const template = manager.saveTemplate({ id: typeof body.id === 'string' ? body.id : undefined, manifest: body.manifest });
 			return c.json(template, 200);
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.get('/api/bots/export', userOnly(), (c) => {
+		const bundle = exportBots(manager.store);
+		return c.json(bundle, 200, {
+			'content-disposition': `attachment; filename="tmux-weblink-bots-${bundle.exportedAt.slice(0, 10)}.json"`,
+		});
+	});
+
+	app.post('/api/bots/import', userOnly(), async (c) => {
+		const body = (await c.req.json().catch(() => null)) as (BotsBundle & { overwriteLibrary?: boolean }) | null;
+		if (!body) return c.json({ error: 'invalid bundle' }, 400);
+		try {
+			return c.json(importBots(manager.store, body, { overwriteLibrary: body.overwriteLibrary === true }));
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
