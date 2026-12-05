@@ -579,7 +579,8 @@ export function renderShell(cfg: ShellConfig): string {
     font-family: inherit; outline: none;
   }
   .sp-field input:focus { border-color: var(--panel-accent); }
-  .sp-actions { display: flex; gap: 6px; margin-top: 0; }
+  .sp-actions { display: flex; gap: 6px; margin-top: 0; align-items: center; }
+  .sp-actions .sp-delete { margin-left: auto; }
   .sp-divider { border: none; border-top: 1px solid var(--panel-border); margin: 10px 0; }
 
   /* ── Status indicator for terminal ── */

@@ -1155,10 +1155,10 @@ spPopover.innerHTML = `<div class="sp-field">
 <div class="sp-actions">
   <button class="btn primary" id="sp-save">Save</button>
   <button class="btn" id="sp-cancel">Cancel</button>
+  <button class="btn danger sp-delete" id="sp-delete">Delete</button>
 </div>
-<hr class="sp-divider" />
-<button class="btn primary" id="sp-rebuild" style="display:none">重建同名同路径 session</button>
-<button class="btn danger" id="sp-delete">Delete session</button>`;
+<hr class="sp-divider" id="sp-divider" />
+<button class="btn primary" id="sp-rebuild" style="display:none">重建同名同路径 session</button>`;
 document.body.appendChild(spPopover);
 
 function positionPopover(anchorEl: HTMLElement) {
@@ -1186,7 +1186,11 @@ function showSessionPopover(name: string, anchorEl: HTMLElement, opts?: { tombst
 	const rebuildBtn = document.getElementById('sp-rebuild')!;
 	rebuildBtn.style.display = spTombstone ? '' : 'none';
 	const deleteBtn = document.getElementById('sp-delete')!;
-	deleteBtn.textContent = spTombstone ? '删除失效记录 (墓碑消失)' : 'Delete session';
+	deleteBtn.textContent = spTombstone ? '删除记录' : 'Delete';
+	deleteBtn.title = spTombstone ? '删除失效记录（墓碑消失）' : 'Delete session';
+	// The divider only exists to separate the rebuild action (tombstones).
+	const divider = document.getElementById('sp-divider') as HTMLElement | null;
+	if (divider) divider.style.display = spTombstone ? '' : 'none';
 	const saveBtn = document.getElementById('sp-save') as HTMLButtonElement;
 	saveBtn.textContent = spTombstone ? '重命名' : 'Save';
 	spBackdrop.classList.add('open');
