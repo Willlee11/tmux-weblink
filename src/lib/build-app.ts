@@ -927,7 +927,7 @@ self.addEventListener("fetch", (e) => {
 			// after regular entries so browsing stays readable.
 			dirs.sort(fsEntryCmp);
 			files.sort(fsEntryCmp);
-			return c.json({ dirs, files });
+			return c.json({ dirs, files, path: dirPath });
 		} catch {
 			return c.json({ dirs: [], files: [] });
 		}

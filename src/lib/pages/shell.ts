@@ -206,6 +206,23 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-info { font-size: var(--text-xs); color: var(--panel-muted); padding: 12px; line-height: 1.5; }
   .file-tree-info code { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); padding: 2px 6px; border-radius: 4px; }
 
+  .file-tree-item .file-tree-bot-btn {
+    margin-left: auto; flex: 0 0 auto;
+    width: 20px; height: 20px; line-height: 1;
+    border: 1px solid var(--panel-border); border-radius: 6px;
+    background: transparent; color: var(--panel-muted);
+    font-size: 13px; cursor: pointer; opacity: 0.55;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .file-tree-item:hover .file-tree-bot-btn { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
+  @media (hover: none) { .file-tree-item .file-tree-bot-btn { opacity: 0.8; } }
+  .bots-group-label { display: flex; align-items: center; gap: 6px; }
+  .bots-group-add { width: 18px; height: 18px; font-size: 12px; margin-left: auto; opacity: 0.5; }
+  .bots-group-label:hover .bots-group-add { opacity: 1; }
+
+  .file-tree-create-bot { color: var(--panel-accent); font-size: var(--text-xs); gap: 6px; }
+  .file-tree-bot-plus { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 5px; font-size: 12px; line-height: 1; }
+
   /* ── Git status indicators ── */
   .git-branch-badge {
     display: flex; align-items: center; gap: 6px;

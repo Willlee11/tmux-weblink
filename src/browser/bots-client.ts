@@ -160,6 +160,13 @@ function renderSidebar(): void {
 		const group = el('div', 'bots-group');
 		const label = el('div', 'bots-group-label', project.replace(/^.*\//, '') || project);
 		label.title = project;
+		const addHere = el('button', 'bots-icon-btn bots-group-add', '+');
+		addHere.title = `New bot in ${project}`;
+		addHere.onclick = (event) => {
+			event.stopPropagation();
+			void openNewBotForPath(project);
+		};
+		label.appendChild(addHere);
 		group.appendChild(label);
 		for (const bot of bots) {
 			group.appendChild(botRow(bot));
@@ -837,6 +844,11 @@ function renderTemplateForm(body: HTMLElement, catalog: Catalog, template: Templ
 
 // ── new bot ────────────────────────────────────────────────────────────────
 async function openNewBot(): Promise<void> {
+	return openNewBotForPath('');
+}
+
+/** Open the new-bot dialog with the project path prefilled (folder "+" button). */
+export async function openNewBotForPath(initialPath: string): Promise<void> {
 	const body = openModal('New bot');
 	const templates = await ensureTemplates();
 	if (templates.length === 0) {
@@ -849,7 +861,7 @@ async function openNewBot(): Promise<void> {
 	titleInput.placeholder = 'Title (defaults to template name)';
 	const pathInput = el('input', 'bv-input');
 	pathInput.placeholder = '/path/to/project';
-	const lastProject = state.bots[0]?.projectPath || '';
+	const lastProject = initialPath || state.bots[0]?.projectPath || '';
 	pathInput.value = lastProject;
 	const isolation = el('select', 'bv-input');
 	isolation.appendChild(new Option('shared — run in the project folder', 'shared'));

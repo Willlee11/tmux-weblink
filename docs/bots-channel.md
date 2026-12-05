@@ -365,7 +365,11 @@ WS     /ws/bots/:id                      事件流（BotEvent）
    - 勾选 skills / extensions / prompt 模板 / 工具允许列表，填写 system prompt
    - 选择模型与 thinking 等级、审批模式（supervised / auto-accept-edits / full-access）
    - 勾选 **Super bot** 即获得编排工具（创建/停止/查询子 bot）
-2. 点 **＋** 新建 bot：选模板、填项目路径、选择 `shared` 或 `worktree`
+2. 新建 bot 的三种入口：
+   - 侧边栏 **Bots** 分组标题右侧的 **＋**（在该项目里新建）
+   - **Files** 视图里任意目录行右侧的 **＋**（直接用该目录作为项目路径，免手输）
+   - Files 视图顶部的 "**+ Create bot in this folder**" 行（当前目录）
+   之后选模板、确认路径、选择 `shared` 或 `worktree`
 3. 点击 bot 进入对话：流式文本、思考过程、工具卡片（可展开参数与输出）、审批卡片
 4. 顶部 **Needs you** 汇总所有 bot 的待审批请求；也支持批量处理
 5. 回合结束后 bot 进程可能退出，**再发消息会自动用同一 session 恢复**（无需手动 Resume）

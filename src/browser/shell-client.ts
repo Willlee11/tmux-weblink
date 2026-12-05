@@ -1,5 +1,5 @@
 import { initTerminal, type TerminalInitConfig, type TerminalInstance } from './terminal-core.js';
-import { initBots } from './bots-client.js';
+import { initBots, openNewBotForPath } from './bots-client.js';
 
 declare global {
 	interface Window {
@@ -781,6 +781,38 @@ function stopHeaderGitPolling() {
 	}
 }
 
+
+/** Resolve "~" style roots through the server, then open the bot creator. */
+async function openBotCreator(dirPath: string): Promise<void> {
+	let target = dirPath;
+	if (target.startsWith('~')) {
+		try {
+			const res = await fetch(apiPath('/api/fs/list?path=' + encodeURIComponent(target)));
+			const data = await res.json();
+			if (typeof data.path === 'string' && data.path) target = data.path;
+		} catch {
+			/* fall back to the literal path */
+		}
+	}
+	target = target.replace(/\/+$/, '') || '/';
+	openNewBotForPath(target);
+}
+
+/** "+" affordance on a folder row: create a bot with this directory as its project. */
+function addBotCreateButton(row: HTMLElement, dirPath: string): void {
+	const btn = document.createElement('button');
+	btn.className = 'file-tree-bot-btn';
+	btn.textContent = '+';
+	btn.title = `Create bot in ${dirPath}`;
+	btn.setAttribute('aria-label', `Create bot in ${dirPath}`);
+	btn.addEventListener('click', (event) => {
+		event.preventDefault();
+		event.stopPropagation();
+		void openBotCreator(dirPath);
+	});
+	row.appendChild(btn);
+}
+
 function renderFileRoots() {
 	fsRoots = shellCfg.fsRoots || [];
 	if (fsRoots.length === 0) {
@@ -788,7 +820,10 @@ function renderFileRoots() {
 			loadFileDirForSession(currentSession);
 			return;
 		}
-		sidebarContent.innerHTML = '<div class="file-tree-info">Open a session first, then switch to Files to browse its directory.</div>';
+		// No configured roots: browse the user's home, which the server resolves
+		// for an empty path. Keeps the Files view (and its "create bot here"
+		// action) usable without any setup.
+		loadFileDir('');
 		return;
 	}
 	sidebarContent.innerHTML = '';
@@ -797,6 +832,7 @@ function renderFileRoots() {
 		el.className = 'file-tree-item';
 		el.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" class="file-icon"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg> ${escHtml(root)}`;
 		el.addEventListener('click', () => loadFileDir(root));
+		addBotCreateButton(el, root);
 		sidebarContent.appendChild(el);
 	}
 }
@@ -826,17 +862,28 @@ async function loadFileDir(dirPath: string) {
 	try {
 		const res = await fetch(apiPath('/api/fs/list?path=' + encodeURIComponent(dirPath)));
 		const data = await res.json();
+		const here = typeof data.path === 'string' && data.path ? data.path : dirPath;
+		if (here) currentFileDir = here;
 		await gitPromise; // ensure git status is loaded
 		sidebarContent.innerHTML = '';
+
+		if (here) {
+			const createRow = document.createElement('div');
+			createRow.className = 'file-tree-item file-tree-create-bot';
+			createRow.innerHTML = '<span class="file-tree-bot-plus">+</span> Create bot in this folder';
+			createRow.title = `Create bot in ${here}`;
+			createRow.addEventListener('click', () => void openBotCreator(here));
+			sidebarContent.appendChild(createRow);
+		}
 
 		// Update header git and sidebar git
 		updateHeaderGit(gitStatusCache);
 		sidebarContent.innerHTML += renderGitBranch();
 
 		// Parent dir link
-		const parent = getParentDir(dirPath);
+		const parent = getParentDir(here || dirPath);
 		if (parent) {
-			const isRoot = fsRoots.some((r) => dirPath === r);
+			const isRoot = fsRoots.some((r) => here === r);
 			if (!isRoot) {
 				const el = document.createElement('div');
 				el.className = 'file-tree-item';
@@ -854,6 +901,7 @@ async function loadFileDir(dirPath: string) {
 				el.className = 'file-tree-item';
 				el.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" class="file-icon"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg> ${escHtml(name)}`;
 				el.addEventListener('click', () => loadFileDir(d));
+				addBotCreateButton(el, d);
 				sidebarContent.appendChild(el);
 			}
 		} else {

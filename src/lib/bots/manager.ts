@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import type { WebSocket } from 'ws';
 import { getBotStore } from './store.js';
 import { materialize } from './materialize.js';
@@ -99,7 +100,10 @@ export class BotManager {
 			if (!parent) throw new Error('parent bot not found');
 			if (parent.depth + 1 > MAX_DEPTH) throw new Error(`nesting depth limit is ${MAX_DEPTH}`);
 		}
-		const projectPath = path.resolve(input.projectPath || parent?.projectPath || process.env.HOME || '/');
+		let rawProject = input.projectPath || parent?.projectPath || process.env.HOME || '/';
+		if (rawProject === '~') rawProject = os.homedir();
+		else if (rawProject.startsWith('~/')) rawProject = path.join(os.homedir(), rawProject.slice(2));
+		const projectPath = path.resolve(rawProject);
 		const id = this.store.newId();
 		const isolation = input.isolation || 'shared';
 		let workspacePath = projectPath;
