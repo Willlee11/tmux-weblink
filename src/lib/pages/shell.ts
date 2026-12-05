@@ -240,6 +240,29 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .session-group-header:hover .sg-add-bot { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
   @media (hover: none) { .session-group-header .sg-add-bot { opacity: 0.85; } }
+  .bv-mode { position: relative; }
+  .bv-mode-btn {
+    background: var(--page-bg); color: var(--page-fg);
+    border: 1px solid var(--panel-border); border-radius: 7px;
+    font-size: 11px; padding: 4px 8px; cursor: pointer; white-space: nowrap;
+  }
+  .bv-mode-btn:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  .bv-mode-menu {
+    position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
+    width: 300px; background: var(--panel-bg); border: 1px solid var(--panel-border);
+    border-radius: 9px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+  }
+  .bv-mode-menu[hidden] { display: none; }
+  .bv-mode-menu button {
+    display: flex; flex-direction: column; gap: 2px; text-align: left;
+    background: none; border: none; border-radius: 7px; padding: 7px 9px;
+    color: var(--page-fg); cursor: pointer; font: inherit;
+  }
+  .bv-mode-menu button:hover { background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .bv-mode-menu button.active { background: color-mix(in srgb, var(--panel-accent) 14%, transparent); }
+  .bv-mode-menu b { font-size: 12px; font-weight: 600; }
+  .bv-mode-menu span { font-size: 11px; color: var(--panel-muted); line-height: 1.4; }
   .bv-actions .bv-mode-select {
     background: var(--page-bg); color: var(--page-fg);
     border: 1px solid var(--panel-border); border-radius: 7px;
@@ -973,6 +996,19 @@ export function renderShell(cfg: ShellConfig): string {
     <span>强制窄屏（移动布局）</span>
     <input type="checkbox" id="force-narrow-toggle" />
   </label>
+  <hr class="settings-divider" />
+  <button class="settings-item" id="set-bot-templates" style="cursor:pointer;background:none;border:none;width:100%;text-align:left;color:inherit;font:inherit;display:flex;align-items:center;justify-content:space-between">
+    <span>Bot templates</span>
+    <span style="font-size:var(--text-xs);color:var(--panel-muted)">⚙</span>
+  </button>
+  <button class="settings-item" id="set-bot-new" style="cursor:pointer;background:none;border:none;width:100%;text-align:left;color:inherit;font:inherit;display:flex;align-items:center;justify-content:space-between">
+    <span>New bot</span>
+    <span style="font-size:var(--text-xs);color:var(--panel-muted)">＋</span>
+  </button>
+  <button class="settings-item" id="set-bot-inbox" style="cursor:pointer;background:none;border:none;width:100%;text-align:left;color:inherit;font:inherit;display:flex;align-items:center;justify-content:space-between">
+    <span>Needs you</span>
+    <span id="bots-inbox-badge" style="display:none;background:#e0a23c;color:#1b1b1b;border-radius:9px;padding:0 6px;font-size:10px;line-height:15px"></span>
+  </button>
   <hr class="settings-divider" />
   <a href="/settings" class="settings-item" id="set-settings-link" style="cursor:pointer;color:inherit;text-decoration:none">
     <span>Settings</span>

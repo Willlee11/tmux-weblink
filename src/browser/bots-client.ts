@@ -113,44 +113,15 @@ function statusColor(status: string): string {
 	return 'var(--panel-muted)';
 }
 
-// ── sidebar ────────────────────────────────────────────────────────────────
-function buildSidebar(): { list: HTMLElement; badge: HTMLElement } {
-	const section = el('div', 'bots-section');
-	section.id = 'bots-section';
-	const head = el('div', 'bots-head');
-	const title = el('span', 'bots-title', 'Bots');
-	const badge = el('span', 'bots-badge');
-	badge.hidden = true;
-	title.appendChild(badge);
-	const actions = el('span', 'bots-head-actions');
-	const templatesBtn = el('button', 'bots-icon-btn', '⚙');
-	templatesBtn.title = 'Bot templates';
-	templatesBtn.onclick = () => void openTemplates();
-	const newBtn = el('button', 'bots-icon-btn', '+');
-	newBtn.title = 'New bot from template';
-	newBtn.onclick = () => void openNewBot();
-	actions.append(templatesBtn, newBtn);
-	head.append(title, actions);
-	const list = el('div', 'bots-list');
-	list.id = 'bots-list';
-	section.append(head, list);
-	const sidebar = document.querySelector('.sidebar');
-	const footer = document.querySelector('.sidebar-footer');
-	if (sidebar) sidebar.insertBefore(section, footer || null);
-	return { list, badge };
-}
-
-let sidebarList: HTMLElement | null = null;
-let inboxBadge: HTMLElement | null = null;
-
+// ── state publishing ───────────────────────────────────────────────────────
 function renderSidebar(): void {
-	// Bot rows are rendered inside the session folder groups (see shell-client),
-	// so this section is only a toolbar + needs-you badge.
-	if (sidebarList) sidebarList.textContent = '';
+	// Bot rows live inside the session folder groups; here we only publish state
+	// for the sidebar renderer and update the badge in the settings popover.
 	const pending = state.approvals.length;
-	if (inboxBadge) {
-		inboxBadge.hidden = pending === 0;
-		inboxBadge.textContent = String(pending);
+	const badge = document.getElementById('bots-inbox-badge');
+	if (badge) {
+		(badge as HTMLElement).style.display = pending ? 'inline-block' : 'none';
+		badge.textContent = String(pending);
 	}
 	const count = document.getElementById('bv-inbox-count');
 	if (count) count.textContent = pending ? `(${pending})` : '';
@@ -158,17 +129,26 @@ function renderSidebar(): void {
 	(window as any).__refreshSidebar?.();
 }
 
-function botRow(bot: Bot): HTMLElement {
-	const row = el('div', 'bots-row');
-	row.dataset.botId = bot.id;
-	if (bot.id === state.activeId) row.classList.add('active');
-	const dot = el('span', 'bots-dot');
-	dot.style.background = statusColor(bot.status);
-	const name = el('span', 'bots-name', bot.title);
-	const meta = el('span', 'bots-meta', bot.status.replace(/_/g, ' '));
-	row.append(dot, name, meta);
-	row.onclick = () => void openBot(bot.id);
-	return row;
+function wireSettingsEntries(): void {
+	const templates = document.getElementById('set-bot-templates');
+	const create = document.getElementById('set-bot-new');
+	const inbox = document.getElementById('set-bot-inbox');
+	const closeSettings = () => {
+		document.getElementById('settings-popover')?.classList.remove('open');
+		document.getElementById('settings-backdrop')?.classList.remove('open');
+	};
+	templates?.addEventListener('click', () => {
+		closeSettings();
+		void openTemplates();
+	});
+	create?.addEventListener('click', () => {
+		closeSettings();
+		void openNewBot();
+	});
+	inbox?.addEventListener('click', () => {
+		closeSettings();
+		void openInbox();
+	});
 }
 
 // ── main view ──────────────────────────────────────────────────────────────
@@ -186,22 +166,36 @@ function buildView(): void {
 	status.id = 'bv-status';
 	titleWrap.append(dot, title, status);
 	const actions = el('div', 'bv-actions');
-	const modeSelect = el('select', 'bv-mode-select');
-	modeSelect.id = 'bv-mode';
-	modeSelect.title = 'Approval mode for this bot';
-	for (const [value, label] of [
-		['supervised', '默认：只读自动，其余问我'],
-		['parent-supervised', 'Super agent 监管：交给上级 bot'],
-		['full-access', 'Full access：全部放行'],
+	const modeWrap = el('div', 'bv-mode');
+	const modeBtn = el('button', 'bv-mode-btn');
+	modeBtn.id = 'bv-mode-btn';
+	modeBtn.type = 'button';
+	modeBtn.title = '审批模式（点开看说明）';
+	const modeMenu = el('div', 'bv-mode-menu');
+	modeMenu.id = 'bv-mode-menu';
+	modeMenu.hidden = true;
+	for (const [value, short, desc] of [
+		['supervised', '默认', '只读工具（read/grep/find/ls）直接放行；bash、edit、write、扩展/MCP 工具会问你'],
+		['parent-supervised', '监管', '其余工具交给上级 bot 决定（带理由）；你仍然能看到并回答，先答先得；没有上级时回落到默认'],
+		['full-access', '全放行', '所有工具直接执行，不再询问。注意这不是沙箱'],
 	] as const) {
-		modeSelect.appendChild(new Option(label, value));
+		const item = el('button');
+		item.dataset.mode = value;
+		item.innerHTML = `<b>${short}</b><span>${desc}</span>`;
+		item.onclick = () => {
+			modeMenu.hidden = true;
+			void setApprovalMode(value);
+		};
+		modeMenu.appendChild(item);
 	}
-	modeSelect.onchange = () => {
-		if (!state.activeId) return;
-		void api(`/api/bots/${state.activeId}/mode`, { method: 'POST', body: JSON.stringify({ mode: modeSelect.value }) })
-			.then(() => pushItem({ kind: 'notice', level: 'info', text: `Approval mode: ${modeSelect.value}` }))
-			.catch((error) => pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) }));
+	modeBtn.onclick = (event) => {
+		event.stopPropagation();
+		modeMenu.hidden = !modeMenu.hidden;
 	};
+	modeWrap.append(modeBtn, modeMenu);
+	document.addEventListener('click', (event) => {
+		if (!modeWrap.contains(event.target as Node)) modeMenu.hidden = true;
+	});
 	const allowAll = el('button', 'btn', 'Allow all');
 	allowAll.id = 'bv-allow-all';
 	allowAll.title = 'Approve every pending request for this bot';
@@ -237,7 +231,7 @@ function buildView(): void {
 	};
 	const close = el('button', 'btn', '✕');
 	close.onclick = () => closeBot();
-	actions.append(modeSelect, allowAll, inbox, resume, stop, del, close);
+	actions.append(modeWrap, allowAll, inbox, resume, stop, del, close);
 	head.append(titleWrap, actions);
 
 	const messages = el('div', 'bots-messages');
@@ -292,8 +286,18 @@ function closeBot(): void {
 	}
 	state.ws = null;
 	renderSidebar();
+	// Restore whatever the main area showed before the bot. A live terminal keeps
+	// its DOM while a bot is open, and openSession() early-returns when the same
+	// session is already current - so re-show it here instead of the placeholder.
+	const terminal = document.getElementById('terminal-container') as HTMLElement | null;
 	const placeholder = document.getElementById('main-placeholder');
-	if (placeholder) placeholder.style.display = '';
+	const hasOpenSession = Boolean(document.querySelector('.session-item.active:not(.bot-item)'));
+	if (terminal && hasOpenSession) {
+		terminal.style.display = '';
+		if (placeholder) placeholder.style.display = 'none';
+	} else if (placeholder) {
+		placeholder.style.display = '';
+	}
 }
 
 async function openBot(id: string): Promise<void> {
@@ -346,8 +350,11 @@ function updateHeader(): void {
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
 	if (title) title.textContent = bot.title;
 	if (status) status.textContent = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
-	const modeSelect = document.getElementById('bv-mode') as HTMLSelectElement | null;
-	if (modeSelect && bot.runtimeMode) modeSelect.value = bot.runtimeMode;
+	const modeBtn = document.getElementById('bv-mode-btn') as HTMLButtonElement | null;
+	if (modeBtn && bot.runtimeMode) modeBtn.textContent = `${MODE_SHORT[bot.runtimeMode] || bot.runtimeMode} ▾`;
+	for (const item of document.querySelectorAll('#bv-mode-menu button')) {
+		item.classList.toggle('active', (item as HTMLElement).dataset.mode === bot.runtimeMode);
+	}
 	const allowAll = document.getElementById('bv-allow-all') as HTMLButtonElement | null;
 	const pending = state.approvals.filter((a) => a.botId === bot.id).length;
 	if (allowAll) {
@@ -355,6 +362,21 @@ function updateHeader(): void {
 		allowAll.textContent = `Allow all (${pending})`;
 	}
 	if (dot) dot.style.background = statusColor(bot.status);
+}
+
+const MODE_SHORT: Record<string, string> = { supervised: '默认', 'parent-supervised': '监管', 'full-access': '全放行' };
+
+async function setApprovalMode(mode: string): Promise<void> {
+	if (!state.activeId) return;
+	try {
+		await api(`/api/bots/${state.activeId}/mode`, { method: 'POST', body: JSON.stringify({ mode }) });
+		const bot = activeBot();
+		if (bot) bot.runtimeMode = mode;
+		updateHeader();
+		pushItem({ kind: 'notice', level: 'info', text: `审批模式：${MODE_SHORT[mode] || mode}` });
+	} catch (error) {
+		pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) });
+	}
 }
 
 // ── transcript ─────────────────────────────────────────────────────────────
@@ -1004,11 +1026,10 @@ async function openInbox(): Promise<void> {
 
 // ── init ───────────────────────────────────────────────────────────────────
 export function initBots(): void {
-	if (document.getElementById('bots-section')) return;
-	const sidebar = buildSidebar();
-	sidebarList = sidebar.list;
-	inboxBadge = sidebar.badge;
+	if ((window as any).__botsInited) return;
+	(window as any).__botsInited = true;
 	buildView();
+	wireSettingsEntries();
 	(window as any).__openBot = openBot;
 	// Clicking a terminal session leaves the bots view.
 	document.addEventListener(
@@ -1016,7 +1037,10 @@ export function initBots(): void {
 		(event) => {
 			const target = event.target as HTMLElement | null;
 			if (!target) return;
-			if (target.closest('.session-item') && state.activeId) closeBot();
+			// Bot rows open their own view; only a real tmux session row returns to
+			// the terminal. Defer so the row's own click handler runs first.
+			if (target.closest('.session-item.bot-item')) return;
+			if (target.closest('.session-item') && state.activeId) setTimeout(() => closeBot(), 0);
 		},
 		true,
 	);
