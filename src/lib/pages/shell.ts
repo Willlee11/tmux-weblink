@@ -256,8 +256,8 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .session-group-header:hover .sg-add-bot { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
   @media (hover: none) { .session-group-header .sg-add-bot { opacity: 0.85; } }
-  .bv-mode { position: relative; display: inline-flex; }
-  .bv-mode-btn {
+  .bv-mode { display: inline-flex; }
+  .bv-mode-btn, .bv-icon-btn {
     display: inline-flex; align-items: center; justify-content: center;
     width: 28px; height: 28px; padding: 0; flex: 0 0 auto;
     background: var(--page-bg); color: var(--panel-muted);
@@ -265,37 +265,46 @@ export function renderShell(cfg: ShellConfig): string {
     cursor: pointer; touch-action: manipulation;
     transition: color 0.15s, border-color 0.15s, background 0.15s;
   }
-  .bv-mode-btn:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
-  .bv-mode-btn[aria-expanded="true"] { border-color: var(--panel-accent); color: var(--panel-accent); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .bv-mode-btn:hover, .bv-icon-btn:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  .bv-mode-btn[aria-expanded="true"], .bv-icon-btn[aria-expanded="true"] {
+    border-color: var(--panel-accent); color: var(--panel-accent);
+    background: color-mix(in srgb, var(--panel-accent) 10%, transparent);
+  }
   /* The shield glyph carries the mode: plain = supervised, arrow = delegated,
      exclamation = everyone runs unattended. */
   .bv-mode-btn[data-mode="parent-supervised"] { color: var(--panel-accent); }
   .bv-mode-btn[data-mode="full-access"] { color: #e0a23c; border-color: color-mix(in srgb, #e0a23c 45%, var(--panel-border)); }
-  .bv-mode-menu {
+  /* One menu component for the mode picker and the overflow actions. */
+  .bv-menu {
     position: absolute; right: 12px; top: 46px; z-index: 20;
     width: min(320px, calc(100vw - 24px));
     background: var(--panel-bg); border: 1px solid var(--panel-border);
     border-radius: 10px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.35);
   }
-  .bv-mode-menu[hidden] { display: none; }
-  .bv-mode-menu button {
+  .bv-menu[hidden] { display: none; }
+  .bv-menu-item {
     display: grid; grid-template-columns: 18px minmax(0, 1fr) 14px;
-    align-items: start; gap: 8px;
-    text-align: left; background: none; border: none; border-radius: 8px; padding: 8px 9px;
+    align-items: start; gap: 8px; text-align: left;
+    background: none; border: none; border-radius: 8px; padding: 8px 9px;
     color: var(--page-fg); cursor: pointer; font: inherit; touch-action: manipulation;
   }
-  .bv-mode-menu button:hover { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); }
-  .bv-mode-menu button.active { background: color-mix(in srgb, var(--panel-accent) 12%, transparent); }
-  .bv-mode-row-icon { color: var(--panel-muted); padding-top: 1px; }
-  .bv-mode-row-icon svg { display: block; }
-  .bv-mode-menu button.active .bv-mode-row-icon { color: var(--panel-accent); }
-  .bv-mode-menu button[data-mode="full-access"] .bv-mode-row-icon { color: #e0a23c; }
-  .bv-mode-row-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-  .bv-mode-menu b { font-size: 12px; font-weight: 600; }
-  .bv-mode-menu .bv-mode-row-text span { font-size: 11px; color: var(--panel-muted); line-height: 1.45; }
-  .bv-mode-row-check { color: var(--panel-accent); visibility: hidden; padding-top: 2px; }
-  .bv-mode-menu button.active .bv-mode-row-check { visibility: visible; }
+  .bv-menu-item:hover { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); }
+  .bv-menu-item.active { background: color-mix(in srgb, var(--panel-accent) 12%, transparent); }
+  .bv-menu-item:disabled { opacity: 0.45; cursor: default; }
+  .bv-menu-icon { color: var(--panel-muted); padding-top: 1px; }
+  .bv-menu-item.active .bv-menu-icon { color: var(--panel-accent); }
+  .bv-menu-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .bv-menu-text b { font-size: 12.5px; font-weight: 600; }
+  .bv-menu-text span { font-size: 11px; color: var(--panel-muted); line-height: 1.45; }
+  .bv-menu-check { color: var(--panel-accent); visibility: hidden; padding-top: 2px; }
+  .bv-menu-item.active .bv-menu-check { visibility: visible; }
+  .bv-menu-item.danger { color: var(--panel-danger, #e5534b); }
+  .bv-menu-item.danger .bv-menu-icon { color: inherit; }
+  .bv-menu-sep { height: 1px; margin: 2px 4px; background: var(--panel-border); }
+  /* Action rows have a single line of text: centre them in the row. */
+  .bv-menu:not(.bv-mode-menu) .bv-menu-item { align-items: center; grid-template-columns: 18px minmax(0, 1fr); }
+  .bv-menu:not(.bv-mode-menu) .bv-menu-text b { font-size: 13px; font-weight: 500; }
   .bv-actions .btn {
     height: 28px; min-height: 28px; padding: 0 10px;
     font-size: 11.5px; border-radius: 8px;
@@ -796,11 +805,22 @@ export function renderShell(cfg: ShellConfig): string {
 
   .bots-view { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--page-bg); z-index: 6; }
   .bots-view[hidden] { display: none; }
-  .bots-view-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--panel-border); flex-shrink: 0; }
-  .bv-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .bots-view-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--panel-border); flex-shrink: 0; }
+  .bv-title { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
   .bv-title-text { font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .bv-status { font-size: 11px; color: var(--panel-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* A pill carries the run state (colour + word); the template and path live in
+     its tooltip so the header stays one row on a phone. */
+  .bv-status {
+    flex: 0 0 auto; max-width: 42%; padding: 0 7px; border-radius: 999px;
+    font-size: 10.5px; line-height: 1.7; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+    border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
   .bv-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
+  .bv-inbox-count { margin-left: 5px; font-size: 10.5px; color: var(--panel-accent); }
+  .bv-inbox-count:empty { display: none; }
+  .bots-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--panel-muted); }
 
   .bots-messages {
     flex: 1; overflow-y: auto; padding: 14px 16px;
@@ -890,11 +910,26 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-pre { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; border-top: 1px solid var(--panel-border); color: var(--panel-muted); }
   .bv-output { color: var(--page-fg); }
 
-  .bv-approval { border: 1px solid #e0a23c; border-radius: 8px; padding: 10px 12px; background: color-mix(in srgb, #e0a23c 8%, transparent); display: flex; flex-direction: column; gap: 8px; }
-  .bv-approval-title { font-size: 12.5px; font-weight: 600; }
-  .bv-approval-actions { display: flex; gap: 6px; align-items: center; }
+  .bv-approval {
+    border: 1px solid color-mix(in srgb, #e0a23c 55%, var(--panel-border));
+    border-radius: 12px; padding: 12px;
+    background: color-mix(in srgb, #e0a23c 7%, transparent);
+    display: flex; flex-direction: column; gap: 9px;
+  }
+  .bv-approval-tag { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: #e0a23c; }
+  .bv-approval-title { font-size: 13px; font-weight: 600; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .bv-approval-detail {
+    margin: 0; padding: 8px 10px; max-height: 160px; overflow: auto;
+    border: 1px solid var(--panel-border); border-top: 1px solid var(--panel-border);
+    border-radius: 8px; background: var(--page-bg); color: var(--panel-muted);
+  }
+  /* Stacked, full-width buttons: the primary answer is reachable with a thumb and
+     long tool names cannot squeeze the row. */
+  .bv-approval-actions { display: flex; flex-direction: column; gap: 8px; }
+  .bv-approval-actions .btn { width: 100%; min-height: 40px; padding: 0 12px; justify-content: center; }
   .bv-approval-decided { font-size: 11px; color: var(--panel-muted); }
-  .bv-reason { flex: 1; min-width: 120px; background: var(--page-bg); color: var(--page-fg); border: 1px solid var(--panel-border); border-radius: 6px; padding: 4px 8px; font-size: 11px; }
+  .bv-reason { width: 100%; min-width: 0; background: var(--page-bg); color: var(--page-fg); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+  .bv-reason::placeholder { color: var(--panel-muted); opacity: 0.6; }
 
   .bv-notice { font-size: 11.5px; color: var(--panel-muted); }
   .bv-notice-warn { color: #e0a23c; }
@@ -964,34 +999,41 @@ export function renderShell(cfg: ShellConfig): string {
   ${newSessionModalCSS()}
   @media (max-width: 640px) {
     .app-layout { flex-direction: column; }
-    /* Bots chat on phones: two-row header, scrollable actions, modal-style mode
-       menu, and a 16px composer so iOS does not zoom the page on focus. */
-    .bots-view-head { flex-wrap: wrap; row-gap: 6px; padding: 6px 10px; }
-    .bv-title { flex: 1 1 100%; }
-    .bv-status { display: none; }
-    .bv-actions { flex: 1 1 100%; display: flex; gap: 6px; align-items: center; overflow-x: auto; padding-bottom: 2px; -webkit-overflow-scrolling: touch; }
-    /* Same height for every control in the row; the mode chip is an icon, so it
-       is a square, not a shorter box next to the text buttons. */
-    .bv-actions .btn, .bv-actions .bv-mode-btn { flex: 0 0 auto; height: 32px; min-height: 32px; }
-    .bv-actions .btn { padding: 0 11px; font-size: 11.5px; }
-    .bv-actions .bv-mode-btn { width: 32px; padding: 0; }
-    .bv-actions .bv-mode-btn svg { width: 16px; height: 16px; }
-    .bv-mode-menu {
-      /* Full-width bottom sheet: anything less leaves a strip of the composer
-         (and its placeholder) visible around the panel. */
+    /* Bots chat on phones: one header row (title + status pill + three thumb-sized
+       controls), menus as bottom sheets, and a 16px composer so iOS does not zoom
+       the page on focus. */
+    .bots-view-head { flex-wrap: nowrap; row-gap: 0; padding: 4px 10px; }
+    .bots-dot { display: none; }
+    .bv-actions { flex: 0 0 auto; overflow: visible; }
+    .bv-actions .btn, .bv-mode-btn, .bv-icon-btn { height: 44px; min-height: 44px; }
+    .bv-actions .btn { padding: 0 12px; font-size: 12px; }
+    .bv-mode-btn, .bv-icon-btn { width: 44px; padding: 0; }
+    .bv-mode-btn svg, .bv-icon-btn svg { width: 18px; height: 18px; }
+    /* Full-width bottom sheet: anything less leaves a strip of the composer
+       (and its placeholder) visible around the panel. */
+    .bv-menu {
       position: fixed; left: 0; right: 0; top: auto; bottom: 0;
-      width: auto; max-height: 60vh; overflow-y: auto;
+      width: auto; max-height: 70vh; overflow-y: auto;
       border-radius: 12px 12px 0 0;
       border-left: none; border-right: none; border-bottom: none;
       padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
       box-shadow: 0 -8px 28px rgba(0,0,0,0.45);
     }
+    .bv-menu-item { padding: 12px 10px; }
+    .bv-menu-text b { font-size: 13.5px; }
+    .bv-menu-text span { font-size: 12px; }
     .bots-messages { padding: 10px; }
-    .bv-msg { max-width: 100%; }
+    .bv-msg { max-width: 100%; font-size: 14px; }
+    .bv-text code, .bv-user code { font-size: 12.5px; }
+    .bv-code code { font-size: 12px; }
+    .bv-text table { font-size: 13px; }
+    .bv-tool { font-size: 12px; }
+    .bv-pre { font-size: 11.5px; }
+    .bv-tool > summary { min-height: 44px; padding: 6px 10px; }
+    .bv-approval { padding: 12px; }
+    .bv-approval-actions .btn { min-height: 44px; }
     /* Keep the field clear of the home-indicator gesture bar. */
     .bots-composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px; gap: 6px; }
-    .bv-approval-actions { flex-wrap: wrap; }
-    .bv-reason { flex: 1 1 100%; }
     .sidebar { flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--panel-border); transition: max-height 0.2s; }
     /* An expanded list must leave room for the terminal/chat below it; without a
        cap a long session list pushed the main area off-screen. */
@@ -1009,6 +1051,17 @@ export function renderShell(cfg: ShellConfig): string {
       overflow-x: auto; overscroll-behavior-x: contain;
       -webkit-overflow-scrolling: touch;
     }
+  }
+
+  /* A finger needs 44px targets regardless of width: landscape phones and
+     tablets lay out like desktop but are still touched. */
+  @media (pointer: coarse) {
+    .bv-actions .btn, .bv-mode-btn, .bv-icon-btn { height: 44px; min-height: 44px; }
+    .bv-actions .btn { padding: 0 12px; font-size: 12px; }
+    .bv-mode-btn, .bv-icon-btn { width: 44px; }
+    .bv-mode-btn svg, .bv-icon-btn svg { width: 18px; height: 18px; }
+    .bv-approval-actions .btn { min-height: 44px; }
+    .bv-tool > summary { min-height: 44px; }
   }
 
   /* Forced narrow layout (settings toggle): same rules as the 640px

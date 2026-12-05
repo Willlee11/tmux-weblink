@@ -264,7 +264,7 @@ function buildView(): void {
 	modeBtn.setAttribute('aria-haspopup', 'menu');
 	modeBtn.setAttribute('aria-expanded', 'false');
 	setModeButton(modeBtn, 'supervised');
-	const modeMenu = el('div', 'bv-mode-menu');
+	const modeMenu = el('div', 'bv-menu bv-mode-menu');
 	modeMenu.id = 'bv-mode-menu';
 	modeMenu.setAttribute('role', 'menu');
 	modeMenu.hidden = true;
@@ -273,13 +273,13 @@ function buildView(): void {
 		['parent-supervised', '监管', '其余工具交给上级 bot 决定（带理由）；你仍然能看到并回答，先答先得；没有上级时回落到默认'],
 		['full-access', '全放行', '所有工具直接执行，不再询问。注意这不是沙箱'],
 	] as const) {
-		const item = el('button');
+		const item = el('button', 'bv-menu-item');
 		item.dataset.mode = value;
 		item.setAttribute('role', 'menuitemradio');
 		item.innerHTML =
-			`<span class="bv-mode-row-icon">${icon(MODE_ICON[value], 'width="14" height="14"')}</span>` +
-			`<span class="bv-mode-row-text"><b>${short}</b><span>${desc}</span></span>` +
-			`<span class="bv-mode-row-check">${icon('check', 'width="13" height="13"')}</span>`;
+			`<span class="bv-menu-icon">${icon(MODE_ICON[value], 'width="15" height="15"')}</span>` +
+			`<span class="bv-menu-text"><b>${short}</b><span>${desc}</span></span>` +
+			`<span class="bv-menu-check">${icon('check', 'width="13" height="13"')}</span>`;
 		item.onclick = () => {
 			setModeMenuOpen(false);
 			void setApprovalMode(value);
@@ -287,6 +287,7 @@ function buildView(): void {
 		modeMenu.appendChild(item);
 	}
 	const setModeMenuOpen = (open: boolean): void => {
+		if (open) setMoreMenuOpen(false);
 		modeMenu.hidden = !open;
 		modeBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
 	};
@@ -294,20 +295,48 @@ function buildView(): void {
 		event.stopPropagation();
 		setModeMenuOpen(modeMenu.hidden);
 	};
-	// The menu is a sibling of the transcript and the composer, not a child of the
-	// scrolling action row: on iOS a `-webkit-overflow-scrolling` ancestor makes a
-	// fixed child paint under later siblings, which let the composer show through
-	// the sheet. It also keeps the dropdown from being clipped by that row.
+	// The menus are siblings of the transcript and the composer, not children of the
+	// action row: on iOS a `-webkit-overflow-scrolling` ancestor makes a fixed child
+	// paint under later siblings, which let the composer show through the sheet.
 	modeWrap.append(modeBtn);
-	document.addEventListener('click', (event) => {
-		const target = event.target as Node | null;
-		if (!target) return;
-		if (!modeWrap.contains(target) && !modeMenu.contains(target)) setModeMenuOpen(false);
-	});
-	const allowAll = el('button', 'btn', 'Allow all');
-	allowAll.id = 'bv-allow-all';
-	allowAll.title = 'Approve every pending request for this bot';
-	allowAll.onclick = () => {
+
+	const inbox = el('button', 'btn bv-inbox');
+	inbox.id = 'bv-inbox';
+	inbox.title = 'Requests waiting for you';
+	const inboxLabel = el('span', undefined, 'Needs you');
+	const inboxCount = el('span', 'bv-inbox-count');
+	inboxCount.id = 'bv-inbox-count';
+	inbox.append(inboxLabel, inboxCount);
+	inbox.onclick = () => void openInbox();
+
+	// One overflow sheet holds everything occasional or destructive, so the bar stays
+	// a single row on a phone and nothing hides behind a sideways scroll.
+	const moreBtn = el('button', 'bv-icon-btn');
+	moreBtn.id = 'bv-more-btn';
+	moreBtn.type = 'button';
+	moreBtn.title = 'More actions';
+	moreBtn.setAttribute('aria-label', 'More actions');
+	moreBtn.setAttribute('aria-haspopup', 'menu');
+	moreBtn.setAttribute('aria-expanded', 'false');
+	moreBtn.innerHTML = icon('dots', 'width="16" height="16"');
+	const moreMenu = el('div', 'bv-menu');
+	moreMenu.id = 'bv-more-menu';
+	moreMenu.setAttribute('role', 'menu');
+	moreMenu.hidden = true;
+
+	const menuItem = (cls: string, iconName: IconName, label: string, onClick: () => void): HTMLButtonElement => {
+		const item = el('button', `bv-menu-item${cls ? ` ${cls}` : ''}`);
+		item.type = 'button';
+		item.setAttribute('role', 'menuitem');
+		item.innerHTML = `<span class="bv-menu-icon">${icon(iconName, 'width="15" height="15"')}</span><span class="bv-menu-text"><b>${label}</b></span>`;
+		item.onclick = () => {
+			setMoreMenuOpen(false);
+			onClick();
+		};
+		return item;
+	};
+
+	const allowAll = menuItem('', 'check', 'Allow all', () => {
 		if (!state.activeId) return;
 		const pending = state.approvals.filter((a) => a.botId === state.activeId);
 		void Promise.all(
@@ -318,28 +347,44 @@ function buildView(): void {
 				}),
 			),
 		).finally(() => void refresh(true));
-	};
-	const inbox = el('button', 'btn', 'Needs you ');
-	const inboxCount = el('span');
-	inboxCount.id = 'bv-inbox-count';
-	inbox.appendChild(inboxCount);
-	inbox.onclick = () => void openInbox();
-	const resume = el('button', 'btn', 'Resume');
-	resume.onclick = () => void withActive((id) => api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true)));
-	const stop = el('button', 'btn danger', 'Stop');
-	stop.onclick = () => void withActive((id) => api(`/api/bots/${id}/stop`, { method: 'POST' }).then(() => refresh(true)));
-	const del = el('button', 'btn', 'Delete');
-	del.onclick = () => {
+	});
+	allowAll.id = 'bv-allow-all';
+	allowAll.title = 'Approve every pending request for this bot';
+	const resume = menuItem('', 'refresh', 'Resume bot', () =>
+		withActive((id) => api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true))),
+	);
+	const stop = menuItem('', 'stop', 'Stop run', () =>
+		withActive((id) => api(`/api/bots/${id}/stop`, { method: 'POST' }).then(() => refresh(true))),
+	);
+	const del = menuItem('danger', 'delete', 'Delete bot', () => {
 		if (!state.activeId) return;
 		if (!confirm('Delete this bot and its session?')) return;
 		void api(`/api/bots/${state.activeId}`, { method: 'DELETE' }).then(() => {
 			closeBot();
 			void refresh(true);
 		});
+	});
+	moreMenu.append(allowAll, resume, stop, el('div', 'bv-menu-sep'), del);
+
+	const setMoreMenuOpen = (open: boolean): void => {
+		if (open) setModeMenuOpen(false);
+		moreMenu.hidden = !open;
+		moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
 	};
+	moreBtn.onclick = (event) => {
+		event.stopPropagation();
+		setMoreMenuOpen(moreMenu.hidden);
+	};
+	document.addEventListener('click', (event) => {
+		const target = event.target as Node | null;
+		if (!target) return;
+		if (!modeWrap.contains(target) && !modeMenu.contains(target)) setModeMenuOpen(false);
+		if (!moreBtn.contains(target) && !moreMenu.contains(target)) setMoreMenuOpen(false);
+	});
+
 	// No close button: the brand in the app header already returns to the session
 	// list (and picking a session, or opening a file, leaves the chat view).
-	actions.append(modeWrap, allowAll, inbox, resume, stop, del);
+	actions.append(modeWrap, inbox, moreBtn);
 	head.append(titleWrap, actions);
 
 	const messages = el('div', 'bots-messages');
@@ -419,7 +464,7 @@ function buildView(): void {
 	});
 	composerWrap.append(composerError, composer);
 
-	view.append(head, messages, jump, composerWrap, modeMenu);
+	view.append(head, messages, jump, composerWrap, modeMenu, moreMenu);
 	document.querySelector('.main-area')?.appendChild(view);
 
 	document.getElementById('bots-modal') || buildModal();
@@ -553,7 +598,14 @@ function updateHeader(): void {
 	const status = document.getElementById('bv-status');
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
 	if (title) title.textContent = bot.title;
-	if (status) status.textContent = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
+	if (status) {
+		// A pill carries the state itself; the template and path stay in the tooltip
+		// so a phone header keeps one row.
+		status.textContent = STATUS_SHORT[bot.status] ?? bot.status.replace(/_/g, ' ');
+		status.dataset.status = bot.status;
+		status.style.color = statusColor(bot.status);
+		status.title = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
+	}
 	const modeButton = document.getElementById('bv-mode-btn') as HTMLButtonElement | null;
 	if (modeButton) setModeButton(modeButton, bot.runtimeMode || 'supervised');
 	for (const item of document.querySelectorAll('#bv-mode-menu button')) {
@@ -565,10 +617,24 @@ function updateHeader(): void {
 	const pending = state.approvals.filter((a) => a.botId === bot.id).length;
 	if (allowAll) {
 		allowAll.hidden = pending === 0;
-		allowAll.textContent = `Allow all (${pending})`;
+		const label = allowAll.querySelector('.bv-menu-text b');
+		if (label) label.textContent = `Allow all (${pending})`;
 	}
 	if (dot) dot.style.background = statusColor(bot.status);
 }
+
+/** Short enough to sit in a pill next to the title on a phone. */
+const STATUS_SHORT: Record<string, string> = {
+	queued: 'queued',
+	starting: 'starting',
+	running: 'running',
+	waiting_input: 'waiting',
+	waiting_approval: 'approval',
+	completed: 'done',
+	failed: 'failed',
+	cancelled: 'stopped',
+	stale: 'stale',
+};
 
 const MODE_SHORT: Record<string, string> = { supervised: '默认', 'parent-supervised': '监管', 'full-access': '全放行' };
 const MODE_ICON: Record<string, IconName> = { supervised: 'shield', 'parent-supervised': 'shield-up', 'full-access': 'shield-alert' };
@@ -770,20 +836,37 @@ function renderTool(item: ToolItem): HTMLElement {
 function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement {
 	const card = el('div', 'bv-approval');
 	const approval = item.approval;
+	card.appendChild(el('div', 'bv-approval-tag', 'Needs approval'));
 	card.appendChild(el('div', 'bv-approval-title', approval.title));
-	if (approval.message) card.appendChild(el('pre', 'bv-pre', approval.message));
+	if (approval.message) {
+		// Long tool input scrolls inside the card so the buttons stay reachable.
+		const detail = el('pre', 'bv-pre bv-approval-detail');
+		detail.textContent = approval.message;
+		card.appendChild(detail);
+	}
 	if (item.decided) {
 		card.appendChild(el('div', 'bv-approval-decided', item.decided === 'allowed' ? 'Allowed' : 'Denied'));
 		return card;
 	}
 	const reason = el('input', 'bv-reason');
 	reason.placeholder = 'reason (optional)';
+	reason.setAttribute('aria-label', 'Reason (optional)');
 	const actions = el('div', 'bv-approval-actions');
-	const allow = el('button', 'btn primary', 'Allow');
-	const always = el('button', 'btn', approval.method === 'confirm' && /^Allow (.+?)\?$/.test(approval.title) ? `Always allow ${/^Allow (.+?)\?$/.exec(approval.title)?.[1]}` : 'Always allow');
+	const allow = el('button', 'btn primary', 'Allow once');
+	const alwaysName = /^Allow (.+?)\?$/.exec(approval.title)?.[1];
+	const alwaysLabel = approval.method === 'confirm'
+		? alwaysName && alwaysName.length <= 24
+			? `Always allow ${alwaysName}`
+			: 'Always allow this tool'
+		: 'Allow for this session';
+	const always = el('button', 'btn', alwaysLabel);
 	always.hidden = approval.method !== 'confirm';
 	const deny = el('button', 'btn danger', 'Deny');
-	const decide = async (value: boolean, remember = false): Promise<void> => {
+	const buttons = [allow, always, deny];
+	const decide = async (value: boolean, remember: boolean, pressed: HTMLButtonElement): Promise<void> => {
+		const previous = pressed.textContent ?? '';
+		for (const button of buttons) button.disabled = true;
+		pressed.textContent = value ? 'Allowing…' : 'Denying…';
 		try {
 			await api(`/api/bots/${approval.botId}/approve`, {
 				method: 'POST',
@@ -793,12 +876,14 @@ function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement 
 			scheduleRender();
 			void refresh(true);
 		} catch (error) {
+			for (const button of buttons) button.disabled = false;
+			pressed.textContent = previous;
 			pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) });
 		}
 	};
-	allow.onclick = () => void decide(true);
-	always.onclick = () => void decide(true, true);
-	deny.onclick = () => void decide(false);
+	allow.onclick = () => void decide(true, false, allow);
+	always.onclick = () => void decide(true, true, always);
+	deny.onclick = () => void decide(false, false, deny);
 	actions.append(reason, allow, always, deny);
 	card.appendChild(actions);
 	return card;
@@ -1313,23 +1398,39 @@ async function openInbox(): Promise<void> {
 	}
 	for (const approval of state.approvals) {
 		const card = el('div', 'bv-approval');
-		card.appendChild(el('div', 'bv-approval-title', `${approval.botTitle}: ${approval.title}`));
-		if (approval.message) card.appendChild(el('pre', 'bv-pre', approval.message));
+		card.appendChild(el('div', 'bv-approval-tag', approval.botTitle));
+		card.appendChild(el('div', 'bv-approval-title', approval.title));
+		if (approval.message) {
+			const detail = el('pre', 'bv-pre bv-approval-detail');
+			detail.textContent = approval.message;
+			card.appendChild(detail);
+		}
 		const reason = el('input', 'bv-reason');
 		reason.placeholder = 'reason (optional)';
+		reason.setAttribute('aria-label', 'Reason (optional)');
 		const actions = el('div', 'bv-approval-actions');
-		const allow = el('button', 'btn primary', 'Allow');
+		const allow = el('button', 'btn primary', 'Allow once');
 		const deny = el('button', 'btn danger', 'Deny');
-		const decide = async (value: boolean): Promise<void> => {
-			await api(`/api/bots/${approval.botId}/approve`, {
-				method: 'POST',
-				body: JSON.stringify({ requestId: approval.id, allow: value, reason: reason.value || undefined }),
-			});
-			await refresh(true);
-			await openInbox();
+		const buttons = [allow, deny];
+		const decide = async (value: boolean, pressed: HTMLButtonElement): Promise<void> => {
+			const previous = pressed.textContent ?? '';
+			for (const button of buttons) button.disabled = true;
+			pressed.textContent = value ? 'Allowing…' : 'Denying…';
+			try {
+				await api(`/api/bots/${approval.botId}/approve`, {
+					method: 'POST',
+					body: JSON.stringify({ requestId: approval.id, allow: value, reason: reason.value || undefined }),
+				});
+				await refresh(true);
+				await openInbox();
+			} catch (error) {
+				for (const button of buttons) button.disabled = false;
+				pressed.textContent = previous;
+				pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) });
+			}
 		};
-		allow.onclick = () => void decide(true);
-		deny.onclick = () => void decide(false);
+		allow.onclick = () => void decide(true, allow);
+		deny.onclick = () => void decide(false, deny);
 		actions.append(reason, allow, deny);
 		card.appendChild(actions);
 		body.appendChild(card);
