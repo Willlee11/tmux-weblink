@@ -1391,6 +1391,27 @@ function patchAssistant(node: HTMLElement, item: Extract<Item, { kind: 'assistan
 	if (text) text.replaceChildren(renderMarkdown(item.text));
 }
 
+/**
+ * Tool cards open while they run and fold when they end; thinking blocks follow
+ * the same rule so the newest one is readable while it streams. Only blocks this
+ * function opened are folded again, so a reader's manual expand survives.
+ */
+function syncThinkingOpen(box: HTMLElement, live: boolean): void {
+	const messages = box.querySelectorAll('.bv-msg.bv-assistant');
+	const last = messages[messages.length - 1];
+	for (const message of messages) {
+		const details = message.querySelector('details.bv-thinking') as HTMLDetailsElement | null;
+		if (!details) continue;
+		if (message === last && live) {
+			if (!details.open) details.open = true;
+			details.dataset.auto = '1';
+		} else if (details.dataset.auto === '1') {
+			details.open = false;
+			delete details.dataset.auto;
+		}
+	}
+}
+
 /** Repaints the elapsed label of running tool cards without re-rendering them. */
 let toolTimer = 0;
 
@@ -1460,6 +1481,7 @@ function renderTranscript(): void {
 		}
 	}
 	syncEarlierButton(box, hidden);
+	syncThinkingOpen(box, botIsLive());
 	if (follow) box.scrollTop = box.scrollHeight;
 	ensureToolTimer();
 }
@@ -1661,6 +1683,8 @@ function handleEvent(event: Record<string, unknown>): void {
 			state.queues.delete(botId);
 			refreshQueue();
 		}
+		// The run ending also folds the last thinking block.
+		scheduleRender();
 		updateHeader();
 		void refreshBotsOnly();
 	} else if (type === 'message') {

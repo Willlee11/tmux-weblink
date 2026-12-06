@@ -1000,7 +1000,12 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-text { word-break: break-word; overflow-wrap: anywhere; }
   .bv-thinking { margin-bottom: 6px; color: var(--panel-muted); font-size: 12px; }
   .bv-thinking summary { cursor: pointer; opacity: 0.8; }
-  .bv-thinking div { white-space: pre-wrap; border-left: 2px solid var(--panel-border); padding-left: 8px; margin-top: 4px; }
+  .bv-thinking div {
+    white-space: pre-wrap; border-left: 2px solid var(--panel-border);
+    padding-left: 8px; margin-top: 4px;
+    /* A long reasoning trace scrolls instead of pushing the answer off-screen. */
+    max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
+  }
 
   /* ── Rendered markdown in a message ── */
   .bv-text > :first-child, .bv-user > :first-child { margin-top: 0; }
