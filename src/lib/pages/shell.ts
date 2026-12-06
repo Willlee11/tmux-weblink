@@ -954,6 +954,8 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-earlier:hover { color: var(--panel-accent); border-color: var(--panel-accent); }
   .bv-jump:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-msg { max-width: min(860px, 100%); font-size: 13px; line-height: 1.55; }
+  /* A message the hub has not echoed yet. */
+  .bv-user.bv-pending { opacity: 0.75; }
   .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; }
   .bv-assistant { align-self: flex-start; }
   /* Images attached to a user message (served from the hub, never inlined). */

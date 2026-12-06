@@ -128,6 +128,8 @@ export class BotManager {
 	private contextUsage = new Map<string, number>();
 	/** Provider/model that produced the last assistant message, for the window size. */
 	private activeModel = new Map<string, { provider: string; id: string }>();
+	/** Text of the message currently streaming, so a late client can catch up. */
+	private partialText = new Map<string, string>();
 	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
@@ -361,6 +363,7 @@ export class BotManager {
 				break;
 			}
 			case 'agent_settled':
+				this.partialText.delete(botId);
 				this.tracker(botId).agentSettled();
 				this.broadcast(botId, { type: 'telemetry', live: null, at });
 				this.streaming.delete(botId);
@@ -370,10 +373,12 @@ export class BotManager {
 				break;
 			case 'message_start':
 				this.tracker(botId).messageStart();
+				this.partialText.delete(botId);
 				break;
 			case 'message_end': {
 				const message = raw.message as Record<string, unknown> | undefined;
 				if (message?.role === 'assistant') {
+					this.partialText.delete(botId);
 					if (typeof message.provider === 'string' && typeof message.model === 'string') {
 						this.activeModel.set(botId, { provider: message.provider, id: message.model });
 					}
@@ -406,12 +411,18 @@ export class BotManager {
 								? 'tool-args'
 								: null;
 				if (!kind) break;
-				this.tracker(botId).observeDelta(String(update.delta || ''));
+				const delta = String(update.delta || '');
+				this.tracker(botId).observeDelta(delta);
 				// Providers that stream usage let the context figure update mid-turn.
 				this.tracker(botId).noteUsage(raw.usage as Usage | undefined);
 				this.sendLiveTelemetry(botId, at);
+				if (kind === 'text' && delta) {
+					this.partialText.set(botId, (this.partialText.get(botId) ?? '') + delta);
+				}
 				const message = raw.message as Record<string, unknown> | undefined;
-				this.emit(botId, {
+				// Deltas are live-only: persisting them made the event log ~99% deltas, so a
+				// 300-event replay covered barely one message after reopening a chat.
+				this.broadcast(botId, {
 					type: 'delta',
 					kind,
 					delta: String(update.delta || ''),
@@ -798,12 +809,24 @@ export class BotManager {
 		this.sockets.get(id)!.add(ws);
 		const inst = this.store.getInstance(id);
 		ws.send(JSON.stringify({ type: 'snapshot', bot: inst, approvals: this.listApprovals().filter((a) => a.botId === id) }));
-		for (const event of this.store.readEvents(id, 400)) ws.send(JSON.stringify(event));
+		for (const event of this.replayEvents(id, 900)) ws.send(JSON.stringify(event));
 		// Sent last: the stored log may end with a queue that the runtime already
 		// drained (or that died with a previous hub), and replaying it would leave a
 		// permanent "queued" banner.
 		const queue = this.queues.get(id) ?? { steering: [], followUp: [] };
 		ws.send(JSON.stringify({ type: 'queue', steering: queue.steering, followUp: queue.followUp, at: new Date().toISOString() }));
+		// A client that attaches mid-stream gets the text typed so far.
+		const partial = this.partialText.get(id);
+		if (partial) {
+			ws.send(
+				JSON.stringify({
+					type: 'message',
+					partial: true,
+					message: { role: 'assistant', content: [{ type: 'text', text: partial }] },
+					at: new Date().toISOString(),
+				}),
+			);
+		}
 		const live = this.telemetry.get(id)?.live() ?? null;
 		// contextUsedFor() falls back to the session file, so reopening a chat (or
 		// reconnecting after a restart) still shows the context footprint.
@@ -882,6 +905,14 @@ export class BotManager {
 		if (!force && now - last < 400) return;
 		this.telemetrySentAt.set(id, now);
 		this.broadcast(id, { type: 'telemetry', live, contextUsed: this.contextUsedFor(id), model: this.activeModel.get(id), at });
+	}
+
+	/**
+	 * Events for a (re)connecting client, without the streaming deltas: they are
+	 * live-only and, in older logs, outnumbered real events ~99:1.
+	 */
+	replayEvents(id: string, limit: number): BotEvent[] {
+		return this.store.readEvents(id, limit).filter((event) => event.type !== 'delta');
 	}
 
 	private broadcast(id: string, event: BotEvent): void {

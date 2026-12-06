@@ -93,7 +93,8 @@ export type Approval = {
 
 export type BotEvent =
 	| { type: 'status'; status: BotStatus; at: string; error?: string }
-	| { type: 'message'; message: Record<string, unknown>; at: string }
+	/** `partial` marks the catch-up copy of a message still streaming on attach. */
+	| { type: 'message'; message: Record<string, unknown>; partial?: boolean; at: string }
 	| { type: 'delta'; messageId?: string; contentIndex?: number; kind: 'text' | 'thinking' | 'tool-args'; delta: string; at: string }
 	| {
 			type: 'tool';

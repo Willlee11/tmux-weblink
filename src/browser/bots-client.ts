@@ -68,7 +68,7 @@ type ToolItem = {
 	startedAt?: number;
 };
 type Item =
-	| { kind: 'user'; text: string; images?: { src: string; mimeType?: string }[] }
+	| { kind: 'user'; text: string; images?: { src: string; mimeType?: string }[]; pending?: boolean }
 	| { kind: 'assistant'; text: string; thinking: string }
 	| ToolItem
 	| { kind: 'approval'; approval: Approval; decided?: 'allowed' | 'denied' }
@@ -925,33 +925,57 @@ function suggestionKeydown(event: KeyboardEvent): boolean {
 
 async function sendInput(): Promise<void> {
 	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
-	if (!input || !state.activeId || sending) return;
-	if (!input.value.trim() && attachments.length === 0) return;
+	if (!input || !state.activeId) return;
+	const text = input.value;
+	if (!text.trim() && attachments.length === 0) return;
 	const botId = state.activeId;
-	const text = input.value.trim() ? input.value : 'See the attached image';
-	const images = attachments.map(({ data, mimeType }) => ({ data, mimeType }));
+	const outgoing = attachments.slice();
+	const message = text.trim() ? text : 'See the attached image';
+
+	// Clear at once and show the bubble optimistically: waiting for the hub's ack
+	// (Pi's prompt preflight) made the field look stuck for a second or two.
+	input.value = '';
+	autoGrow(input);
+	closeSuggestions();
+	attachments.length = 0;
+	renderAttachments();
 	setComposerError(null);
 	setSending(true);
+	const optimistic: Item = {
+		kind: 'user',
+		text: message,
+		...(outgoing.length ? { images: outgoing.map((file) => ({ src: file.preview, mimeType: file.mimeType })) } : {}),
+		pending: true,
+	};
+	const items = state.items.get(botId) || [];
+	items.push(optimistic);
+	state.items.set(botId, items);
+	stickToBottom = true;
+	scheduleRender();
+
 	try {
 		// The server steers a running bot (Pi queues the message for after the
 		// current turn's tool calls) instead of rejecting it.
 		await api(`/api/bots/${botId}/input`, {
 			method: 'POST',
-			body: JSON.stringify({ text, images: images.length ? images : undefined }),
+			body: JSON.stringify({ text: message, images: outgoing.length ? outgoing.map(({ data, mimeType }) => ({ data, mimeType })) : undefined }),
 		});
-		// Keep anything typed while the request was in flight.
-		if (input.value === text) {
-			input.value = '';
+	} catch (error) {
+		// Roll the optimistic bubble back and hand the text (and images) back.
+		const current = state.items.get(botId) || [];
+		const index = current.indexOf(optimistic);
+		if (index >= 0) current.splice(index, 1);
+		state.items.set(botId, current);
+		if (!input.value) {
+			input.value = text;
 			autoGrow(input);
 		}
-		closeSuggestions();
-		attachments.length = 0;
-		renderAttachments();
-		stickToBottom = true;
-	} catch (error) {
-		// Never clear on failure: the text stays put and the reason is visible
-		// right above the field, so a tap is never a dead end.
+		if (attachments.length === 0 && outgoing.length) {
+			attachments.push(...outgoing);
+			renderAttachments();
+		}
 		setComposerError(error instanceof Error ? error.message : String(error));
+		scheduleRender();
 	} finally {
 		setSending(false);
 	}
@@ -1266,7 +1290,7 @@ function snapshotChanged(before: Snapshot, after: Snapshot): boolean {
 
 function renderItem(item: Item): HTMLElement {
 	if (item.kind === 'user') {
-		const bubble = el('div', 'bv-msg bv-user');
+		const bubble = el('div', `bv-msg bv-user${item.pending ? ' bv-pending' : ''}`);
 		bubble.appendChild(renderMarkdown(item.text));
 		if (item.images?.length) {
 			// Thumbnails open the full image in a new tab; the file is served by the hub.
@@ -1567,7 +1591,16 @@ function handleEvent(event: Record<string, unknown>): void {
 					.filter((image) => typeof image?.src === 'string')
 					.map((image) => ({ src: String(image.src), mimeType: typeof image.mimeType === 'string' ? image.mimeType : undefined }))
 			: [];
-		pushItem({ kind: 'user', text: String(event.text || ''), ...(images.length ? { images } : {}) });
+		const echoText = String(event.text || '');
+		const last = items[items.length - 1];
+		if (last && last.kind === 'user' && last.pending === true && last.text === echoText) {
+			// Our own optimistic bubble confirmed: swap in the stored image URLs.
+			items[items.length - 1] = { kind: 'user', text: echoText, ...(images.length ? { images } : {}) };
+			state.items.set(botId, items);
+			scheduleRender();
+		} else {
+			pushItem({ kind: 'user', text: echoText, ...(images.length ? { images } : {}) });
+		}
 	} else if (type === 'status') {
 		const bot = activeBot();
 		const next = String(event.status || '');
@@ -1586,7 +1619,9 @@ function handleEvent(event: Record<string, unknown>): void {
 		const text = contentText(message);
 		const thinking = contentThinking(message);
 		const last = items[items.length - 1];
-		if (last && last.kind === 'assistant') {
+		// The catch-up copy of a streaming message is its own bubble; only real
+		// updates merge into the message they belong to.
+		if (last && last.kind === 'assistant' && event.partial !== true) {
 			last.text = text || last.text;
 			last.thinking = thinking || last.thinking;
 		} else {
@@ -1684,7 +1719,7 @@ async function refresh(deep = false): Promise<void> {
 		renderSidebar();
 		updateHeader();
 		if (deep && state.activeId) {
-			const list = await api<Record<string, unknown>[]>(`/api/bots/${state.activeId}/events?limit=300`);
+			const list = await api<Record<string, unknown>[]>(`/api/bots/${state.activeId}/events?limit=900`);
 			replay(list);
 		}
 	} catch (error) {

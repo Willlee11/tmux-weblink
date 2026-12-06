@@ -145,3 +145,21 @@ describe('BotManager.input with images', () => {
 		expect(user && user.type === 'user' ? user.images?.[0]?.src : '').toMatch(/^\/api\/bots\/[^/]+\/uploads\/[a-f0-9]+\.png$/);
 	});
 });
+
+describe('replayEvents', () => {
+	it('drops streaming deltas so the replay reaches further back', () => {
+		const manager = new BotManager(0);
+		const inst = makeInstance('completed');
+		manager.store.saveInstance(inst);
+		const internals = manager as unknown as { emit: (id: string, event: Record<string, unknown>) => void };
+		const at = new Date().toISOString();
+		internals.emit(inst.id, { type: 'user', text: 'hi', at });
+		for (let i = 0; i < 50; i++) internals.emit(inst.id, { type: 'delta', kind: 'text', delta: `t${i}`, at });
+		internals.emit(inst.id, { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] }, at });
+
+		const replay = manager.replayEvents(inst.id, 200);
+		expect(replay.some((event) => event.type === 'delta')).toBe(false);
+		expect(replay.filter((event) => event.type === 'message')).toHaveLength(1);
+		expect(replay.filter((event) => event.type === 'user')).toHaveLength(1);
+	});
+});

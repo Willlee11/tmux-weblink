@@ -222,7 +222,8 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 
 	app.get('/api/bots/:id/events', userOnly(), (c) => {
 		const limit = Number(c.req.query('limit')) || 400;
-		return c.json(manager.store.readEvents(c.req.param('id'), limit));
+		// Deltas are live-only; including them made the replay cover ~1 message.
+		return c.json(manager.replayEvents(c.req.param('id'), limit));
 	});
 
 	app.post('/api/bots/:id/input', userOnly(), async (c) => {
