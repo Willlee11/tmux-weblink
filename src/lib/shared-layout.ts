@@ -191,6 +191,16 @@ export function sharedLayoutCSS(extraCSS = ''): string {
   .sidebar-divider { border: none; border-top: 1px solid var(--panel-border); margin: 14px 0; }
 
   /* ── New session modal ── */
+  @media (max-width: 640px) {
+    /* Higher specificity than the desktop rules that follow, so the sheet wins. */
+    .modal-backdrop.open { align-items: flex-end; padding: 0; }
+    .modal-backdrop.open .modal-panel {
+      width: 100%; max-width: 100%; max-height: 90vh; overflow-y: auto;
+      border-radius: 16px 16px 0 0;
+      padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      border-left: none; border-right: none; border-bottom: none;
+    }
+  }
   .modal-backdrop {
     display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.3);
     z-index: 500; align-items: center; justify-content: center;
@@ -344,6 +354,16 @@ export function sharedSidebar(opts: {
 /** New session modal HTML (hidden by default). */
 export function newSessionModalCSS(): string {
 	return `  /* ── New session modal ── */
+  @media (max-width: 640px) {
+    /* Higher specificity than the desktop rules that follow, so the sheet wins. */
+    .modal-backdrop.open { align-items: flex-end; padding: 0; }
+    .modal-backdrop.open .modal-panel {
+      width: 100%; max-width: 100%; max-height: 90vh; overflow-y: auto;
+      border-radius: 16px 16px 0 0;
+      padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      border-left: none; border-right: none; border-bottom: none;
+    }
+  }
   .modal-backdrop {
     display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.3);
     z-index: 500; align-items: center; justify-content: center;
@@ -487,14 +507,26 @@ export function newSessionModalScript(onCreatedExpr?: string): string {
     return id ? '/a/' + encodeURIComponent(id) : '';
   }
 
-  function openModal() {
+  // presetDir creates the session in a known folder (the + on a sidebar group):
+  // the directory is filled in, the tree opens there and the name is suggested from
+  // the folder so a tap on Create is enough.
+  function openModal(presetDir) {
     modal.classList.add('open');
     nameInput.value = '';
-    dirInput.value = '';
+    dirInput.value = typeof presetDir === 'string' ? presetDir : '';
+    nameInput.value = presetDir ? suggestedName(presetDir) : '';
     errorEl.style.display = 'none';
     errorEl.textContent = '';
     closeDropdown();
-    openTreeForSession().then(() => setTimeout(() => nameInput.focus(), 50));
+    openTreeForSession(presetDir).then(() => setTimeout(() => {
+      nameInput.focus();
+      if (nameInput.value) nameInput.select();
+    }, 50));
+  }
+
+  function suggestedName(dir) {
+    const base = String(dir).split('/').filter(Boolean).pop();
+    return base || '';
   }
 
   function closeModal() { modal.classList.remove('open'); closeDropdown(); closeTree(); }
@@ -749,11 +781,12 @@ export function newSessionModalScript(onCreatedExpr?: string): string {
   // On modal open, expand the tree directly to the currently selected
   // session's working directory (window.__tmuxWebCurrentSession is set by
   // the shell client; falls back to the home directory otherwise).
-  async function openTreeForSession() {
+  async function openTreeForSession(presetDir) {
     treeRoot = '/';
     treePanel.classList.add('open');
     treeOpen = true;
-    const target = await treeOpenTarget();
+    const preset = typeof presetDir === 'string' && presetDir.startsWith('/') ? presetDir : '';
+    const target = preset || await treeOpenTarget();
     await treeExpandTo(target);
   }
 

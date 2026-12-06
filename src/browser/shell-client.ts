@@ -1,6 +1,7 @@
 import { initTerminal, type TerminalInitConfig, type TerminalInstance } from './terminal-core.js';
 import { initBots, openNewBotForPath } from './bots-client.js';
 import { icon } from '../lib/icons.js';
+import { toggleOverlayMenu } from './menu.js';
 
 declare global {
 	interface Window {
@@ -75,12 +76,26 @@ function isNarrow(): boolean {
 	return window.matchMedia('(max-width: 640px)').matches;
 }
 
+// On phones the sidebar is an overlay drawer (CSS at <=767px); on wider screens
+// the class is inert and the column stays put.
+function setSidebarOpen(open: boolean): void {
+	sidebar.classList.toggle('open', open);
+	document.getElementById('sidebar-backdrop')?.classList.toggle('open', open);
+}
 function collapseSidebar() {
-	if (isNarrow()) sidebar.classList.add('collapsed');
+	if (isNarrow()) setSidebarOpen(false);
 }
 function expandSidebar() {
-	sidebar.classList.remove('collapsed');
+	setSidebarOpen(true);
 }
+
+document.getElementById('sidebar-backdrop')?.addEventListener('click', () => collapseSidebar());
+window.addEventListener('keydown', (event) => {
+	if (event.key === 'Escape' && isNarrow() && sidebar.classList.contains('open')) {
+		event.stopPropagation();
+		collapseSidebar();
+	}
+});
 // The bots view lives in the browsers module; opening a bot should behave like
 // opening a session and collapse the sidebar on narrow screens.
 (window as any).__collapseSidebar = collapseSidebar;
@@ -228,16 +243,39 @@ function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; 
 		header.className = 'session-group-header' + (isCollapsed ? ' collapsed' : '');
 		header.title = path || 'No working directory';
 		header.innerHTML = `<span class="sg-folder">&#128193;</span><span class="sg-label">${escHtml(label)}</span>`;
-		if (!agentId && path) {
-			const addBot = document.createElement('button');
-			addBot.className = 'sg-add-bot';
-			addBot.innerHTML = icon('add', 'width="12" height="12"');
-			addBot.title = `New bot in ${path}`;
-			addBot.addEventListener('click', (event) => {
+		if (path) {
+			// One entry point for "create something in this folder": a session or a bot.
+			const addBtn = document.createElement('button');
+			addBtn.className = 'sg-add-btn';
+			addBtn.innerHTML = icon('add', 'width="14" height="14"');
+			const shortPath = home && path.startsWith(home) ? `~${path.slice(home.length)}` : path;
+			addBtn.title = `New session or bot in ${shortPath}`;
+			addBtn.setAttribute('aria-label', `New session or bot in ${shortPath}`);
+			addBtn.setAttribute('aria-haspopup', 'menu');
+			addBtn.setAttribute('aria-expanded', 'false');
+			addBtn.addEventListener('click', (event) => {
 				event.stopPropagation();
-				void openBotCreator(path);
+				toggleOverlayMenu({
+					anchor: addBtn,
+					label: `Add to ${shortPath}`,
+					items: [
+						{
+							icon: 'terminal',
+							label: 'New tmux session',
+							detail: `in ${shortPath}`,
+							onSelect: () => (window as any).__openNewSessionModal?.(path),
+						},
+						{
+							icon: 'agents',
+							label: 'New bot',
+							detail: agentId ? 'only for folders on this host' : `in ${shortPath}`,
+							disabled: Boolean(agentId),
+							onSelect: () => void openBotCreator(path),
+						},
+					],
+				});
 			});
-			header.appendChild(addBot);
+			header.appendChild(addBtn);
 		}
 		header.addEventListener('click', () => {
 			const set = loadCollapsedGroups();

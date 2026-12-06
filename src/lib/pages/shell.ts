@@ -221,15 +221,13 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-info { font-size: var(--text-xs); color: var(--panel-muted); padding: 12px; line-height: 1.5; }
   .file-tree-info code { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); padding: 2px 6px; border-radius: 4px; }
 
-  .file-tree-item .file-tree-bot-btn,
-  .session-group-header .sg-add-bot {
+  .file-tree-item .file-tree-bot-btn {
     margin-left: auto; flex: 0 0 auto;
     display: inline-flex; align-items: center; justify-content: center;
     width: 20px; height: 20px; line-height: 1;
     border: 1px solid var(--panel-border); border-radius: 6px;
     background: transparent; color: var(--panel-muted);
     font-size: 13px; cursor: pointer; opacity: 0.55;
-    display: inline-flex; align-items: center; justify-content: center;
   }
   .file-tree-item:hover .file-tree-bot-btn { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
   @media (hover: none) { .file-tree-item .file-tree-bot-btn { opacity: 0.8; } }
@@ -248,14 +246,20 @@ export function renderShell(cfg: ShellConfig): string {
   .settings-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; cursor: pointer; }
   .settings-item-icon { display: inline-flex; color: var(--panel-muted); flex: 0 0 auto; }
   .settings-item #bots-inbox-badge { margin-left: auto; }
-  .session-group-header .sg-add-bot {
-    margin-left: auto; width: 18px; height: 18px; line-height: 1;
-    border: 1px solid var(--panel-border); border-radius: 5px;
-    background: transparent; color: var(--panel-muted); font-size: 12px; cursor: pointer;
-    opacity: 0.5;
+  /* "Add to this folder" — one entry point for a session or a bot. */
+  .session-group-header .sg-add-btn {
+    margin-left: auto; flex: 0 0 auto;
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 28px; padding: 0;
+    border: 1px solid transparent; border-radius: 7px;
+    background: transparent; color: var(--panel-muted);
+    cursor: pointer; opacity: 0.6; touch-action: manipulation;
+    transition: color 0.15s, border-color 0.15s, opacity 0.15s;
   }
-  .session-group-header:hover .sg-add-bot { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
-  @media (hover: none) { .session-group-header .sg-add-bot { opacity: 0.85; } }
+  .session-group-header:hover .sg-add-btn { opacity: 1; color: var(--panel-accent); border-color: var(--panel-accent); }
+  .session-group-header .sg-add-btn:focus-visible { ${focusRing()} }
+  @media (hover: none) { .session-group-header .sg-add-btn { opacity: 0.9; } }
+  @media (pointer: coarse) { .session-group-header .sg-add-btn { width: 44px; height: 44px; opacity: 1; } }
   .bv-mode { display: inline-flex; }
   .bv-mode-btn, .bv-icon-btn {
     display: inline-flex; align-items: center; justify-content: center;
@@ -274,15 +278,19 @@ export function renderShell(cfg: ShellConfig): string {
      exclamation = everyone runs unattended. */
   .bv-mode-btn[data-mode="parent-supervised"] { color: var(--panel-accent); }
   .bv-mode-btn[data-mode="full-access"] { color: #e0a23c; border-color: color-mix(in srgb, #e0a23c 45%, var(--panel-border)); }
-  /* One menu component for the mode picker and the overflow actions. */
+  /* One menu component for every "pick an action" surface: the bots mode picker,
+     the bots overflow sheet and the sidebar's add button (see browser/menu.ts).
+     z-index 170 keeps a sheet above the sidebar drawer (150) on a phone. */
   .bv-menu {
-    position: absolute; right: 12px; top: 46px; z-index: 20;
+    position: absolute; right: 12px; top: 46px; z-index: 170;
     width: min(320px, calc(100vw - 24px));
     background: var(--panel-bg); border: 1px solid var(--panel-border);
     border-radius: 10px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
     box-shadow: 0 8px 24px rgba(0,0,0,0.35);
   }
   .bv-menu[hidden] { display: none; }
+  /* Anchored to its button instead of the bots header's fixed slot. */
+  .bv-menu.anchored { position: fixed; top: auto; right: auto; width: min(264px, calc(100vw - 24px)); }
   .bv-menu-item {
     display: grid; grid-template-columns: 18px minmax(0, 1fr) 14px;
     align-items: start; gap: 8px; text-align: left;
@@ -842,6 +850,14 @@ export function renderShell(cfg: ShellConfig): string {
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   }
   .bv-jump[hidden] { display: none; }
+  .bv-earlier {
+    align-self: center; margin: 4px 0 10px;
+    padding: 6px 14px; min-height: 36px;
+    border: 1px solid var(--panel-border); border-radius: 999px;
+    background: var(--panel-bg); color: var(--panel-muted);
+    font: inherit; font-size: 11.5px; cursor: pointer; touch-action: manipulation;
+  }
+  .bv-earlier:hover { color: var(--panel-accent); border-color: var(--panel-accent); }
   .bv-jump:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-msg { max-width: min(860px, 100%); font-size: 13px; line-height: 1.55; }
   .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; }
@@ -896,6 +912,15 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .bv-code-copy:hover { color: var(--panel-accent); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
   .bv-code pre { margin: 0; padding: 8px 10px; overflow-x: auto; }
+  /* Syntax tokens: muted enough to stay readable in the quiet palette. */
+  .bv-code .tok-kw { color: #c792ea; }
+  .bv-code .tok-str { color: #a5d6a7; }
+  .bv-code .tok-num { color: #ffb86c; }
+  .bv-code .tok-com { color: var(--panel-muted); font-style: italic; }
+  .bv-code .tok-key { color: #82aaff; }
+  .bv-code .tok-add { color: #4ade80; }
+  .bv-code .tok-del { color: #f87171; }
+  .bv-code .tok-meta { color: var(--panel-accent); }
   .bv-code code {
     font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
     background: none; border: none; padding: 0; white-space: pre;
@@ -936,7 +961,59 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-notice-error { color: var(--panel-danger, #e5534b); }
 
   /* Same look and metrics as the terminal's mobile input row (.mk-input). */
-  .bots-composer-wrap { flex-shrink: 0; border-top: 1px solid var(--panel-border); background: var(--panel-bg); }
+  .bots-composer-wrap { position: relative; flex-shrink: 0; border-top: 1px solid var(--panel-border); background: var(--panel-bg); }
+  .bots-composer-wrap.drop-target { outline: 2px dashed var(--panel-accent); outline-offset: -2px; }
+  /* Pi's pending queue (steering / follow-up) sits above the field. */
+  .bv-queue {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 12px; font-size: 11.5px; color: #e0a23c;
+    background: color-mix(in srgb, #e0a23c 10%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, #e0a23c 30%, transparent);
+  }
+  .bv-queue[hidden] { display: none; }
+  .bv-queue-clear {
+    background: none; border: 1px solid color-mix(in srgb, #e0a23c 45%, transparent);
+    color: inherit; border-radius: 6px; font: inherit; font-size: 11px;
+    padding: 2px 8px; min-height: 28px; cursor: pointer; touch-action: manipulation;
+  }
+  .bv-attach-strip { display: flex; gap: 6px; padding: 8px 10px 0; overflow-x: auto; }
+  .bv-attach-strip[hidden] { display: none; }
+  .bv-attach-chip { position: relative; flex: 0 0 auto; }
+  .bv-attach-chip img {
+    width: 56px; height: 56px; object-fit: cover; display: block;
+    border-radius: 8px; border: 1px solid var(--panel-border);
+  }
+  .bv-attach-remove {
+    position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid var(--panel-border); background: var(--panel-bg); color: var(--page-fg);
+    font-size: 12px; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .bv-attach-btn {
+    flex: 0 0 auto; width: 38px; min-height: 38px; border-radius: 8px;
+    border: 1px solid var(--panel-border); background: var(--page-bg); color: var(--panel-muted);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer; touch-action: manipulation;
+  }
+  .bv-attach-btn:hover { color: var(--panel-accent); border-color: var(--panel-accent); }
+  /* Slash-command and file completion above the field. */
+  .bv-suggest {
+    position: absolute; left: 8px; right: 8px; bottom: calc(100% - 4px); z-index: 8;
+    max-height: 46vh; overflow-y: auto;
+    background: var(--panel-bg); border: 1px solid var(--panel-border);
+    border-radius: 10px; padding: 4px; display: flex; flex-direction: column; gap: 2px;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+  }
+  .bv-suggest[hidden] { display: none; }
+  .bv-suggest-item {
+    display: grid; grid-template-columns: 16px auto minmax(0, 1fr); align-items: center; gap: 8px;
+    text-align: left; background: none; border: none; border-radius: 7px; padding: 8px 9px;
+    color: var(--page-fg); font: inherit; cursor: pointer; touch-action: manipulation;
+  }
+  .bv-suggest-item.active { background: color-mix(in srgb, var(--panel-accent) 14%, transparent); }
+  .bv-suggest-kind { font-family: var(--font-mono); color: var(--panel-accent); }
+  .bv-suggest-label { font-family: var(--font-mono); font-size: 12.5px; white-space: nowrap; }
+  .bv-suggest-detail { font-size: 11px; color: var(--panel-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-composer-error {
     padding: 6px 10px; font-size: 11.5px; line-height: 1.45; word-break: break-word;
     color: var(--panel-danger, #e5534b);
@@ -995,6 +1072,34 @@ export function renderShell(cfg: ShellConfig): string {
   .file-roots-list li:hover { border-color: var(--panel-accent); }
   .file-roots-list li svg { width: 20px; height: 20px; flex-shrink: 0; fill: var(--panel-accent); }
 
+  /* ── Sidebar drawer (phones and narrow tablets) ──
+     The list slides over the terminal/chat instead of stacking above it, so the
+     main area keeps the full width and height. Matches T3's mobile sheet, whose
+     breakpoint is 767px; the composer's compact mode stays at 640. */
+  .sidebar-backdrop {
+    display: none; position: fixed; z-index: 149;
+    top: calc(48px + env(safe-area-inset-top, 0px)); right: 0; bottom: 0; left: 0;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.18s ease;
+  }
+  .sidebar-backdrop.open { opacity: 1; pointer-events: auto; }
+  @media (max-width: 767px) {
+    .app-layout { flex-direction: column; }
+    .sidebar {
+      position: fixed; z-index: 150;
+      top: calc(48px + env(safe-area-inset-top, 0px)); bottom: 0; left: 0;
+      width: min(320px, 88vw);
+      border-right: 1px solid var(--panel-border); border-bottom: none;
+      background: var(--page-bg);
+      transform: translateX(-100%);
+      transition: transform 0.2s ease;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    .sidebar.open { transform: none; }
+    .sidebar-backdrop { display: block; }
+  }
+
   ${reducedMotion()}
   ${newSessionModalCSS()}
   @media (max-width: 640px) {
@@ -1034,13 +1139,20 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-approval-actions .btn { min-height: 44px; }
     /* Keep the field clear of the home-indicator gesture bar. */
     .bots-composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px; gap: 6px; }
-    .sidebar { flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--panel-border); transition: max-height 0.2s; }
-    /* An expanded list must leave room for the terminal/chat below it; without a
-       cap a long session list pushed the main area off-screen. */
-    .sidebar:not(.collapsed) { max-height: 62dvh; }
-    .sidebar.collapsed .sidebar-content { display: none; }
-    .sidebar.collapsed .sidebar-footer { display: none; }
-    .sidebar.collapsed { max-height: 48px; overflow: hidden; }
+    .bv-attach-btn { width: 44px; min-height: 44px; }
+    .bv-attach-chip img { width: 64px; height: 64px; }
+    .bv-suggest-item { padding: 12px 10px; }
+    .bv-earlier { min-height: 44px; }
+    .bv-queue { padding: 8px 10px; }
+    .bv-queue-clear { min-height: 36px; }
+    /* Dialogs are bottom sheets on a phone: reachable with a thumb, and the
+       keyboard cannot push them off-screen. */
+    .bots-modal { align-items: flex-end; }
+    .bots-modal-card {
+      width: 100%; max-height: 88vh;
+      border-radius: 16px 16px 0 0;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
     .mobile-keys { display: flex; }
     .mobile-keys .mk-buttons { display: none; }
     /* Expanded state is explicit (remembered per browser) rather than tied to
@@ -1067,11 +1179,18 @@ export function renderShell(cfg: ShellConfig): string {
   /* Forced narrow layout (settings toggle): same rules as the 640px
      breakpoint, applied unconditionally when the html has .force-narrow. */
   html.force-narrow .app-layout { flex-direction: column; }
-  html.force-narrow .sidebar { flex: 0 0 auto; border-right: none; border-bottom: 1px solid var(--panel-border); transition: max-height 0.2s; }
-  html.force-narrow .sidebar:not(.collapsed) { max-height: 62dvh; }
-  html.force-narrow .sidebar.collapsed .sidebar-content { display: none; }
-  html.force-narrow .sidebar.collapsed .sidebar-footer { display: none; }
-  html.force-narrow .sidebar.collapsed { max-height: 48px; overflow: hidden; }
+  html.force-narrow .sidebar {
+    position: fixed; z-index: 150;
+    top: calc(48px + env(safe-area-inset-top, 0px)); bottom: 0; left: 0;
+    width: min(320px, 88vw);
+    border-right: 1px solid var(--panel-border); border-bottom: none;
+    background: var(--page-bg);
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  }
+  html.force-narrow .sidebar.open { transform: none; }
+  html.force-narrow .sidebar-backdrop { display: block; }
   html.force-narrow .mobile-keys { display: flex; }
   html.force-narrow .mobile-keys .mk-buttons { display: none; }
   html.force-narrow .mobile-keys.mk-open .mk-buttons {
@@ -1133,6 +1252,8 @@ export function renderShell(cfg: ShellConfig): string {
   <div id="header-git" title="Click to browse repository"></div>
   <span id="header-ram"></span>
 </header>
+
+<div class="sidebar-backdrop" id="sidebar-backdrop"></div>
 
 <div class="app-layout">
   <aside class="sidebar">
@@ -1315,8 +1436,10 @@ ${newSessionModalScript('__onSessionCreated')}
   var brand = document.getElementById('brand-toggle');
   var sbar = document.querySelector('.sidebar');
   if (brand && sbar) {
+    var backdrop = document.getElementById('sidebar-backdrop');
     var setExpanded = function(expanded) {
-      sbar.classList.toggle('collapsed', !expanded);
+      sbar.classList.toggle('open', expanded);
+      if (backdrop) backdrop.classList.toggle('open', expanded);
       brand.setAttribute('aria-expanded', expanded ? 'true' : 'false');
       /* Unpin/repin the bot chat before the next paint, so the list is never
          drawn underneath the pinned chat view. */
@@ -1328,13 +1451,13 @@ ${newSessionModalScript('__onSessionCreated')}
       var now = Date.now();
       if (now - lastToggle < 350) return;
       lastToggle = now;
-      setExpanded(sbar.classList.contains('collapsed'));
+      setExpanded(!sbar.classList.contains('open'));
     };
     brand.addEventListener('pointerdown', toggle);
     brand.addEventListener('keydown', function(e) {
       if (e.key === 'Enter' || e.key === ' ') toggle(e);
     });
-    brand.setAttribute('aria-expanded', sbar.classList.contains('collapsed') ? 'false' : 'true');
+    brand.setAttribute('aria-expanded', sbar.classList.contains('open') ? 'true' : 'false');
   }
 
   /* Mobile keys: collapsible strip, expanded by tapping the space under the

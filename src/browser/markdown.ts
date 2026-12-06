@@ -11,6 +11,7 @@
  * the cost (see T3's `createMarkdownRenderer` cache).
  */
 import { marked } from 'marked';
+import { highlightCode } from './highlight.js';
 
 /** The subset of marked's tokens this renderer walks. Kept structural so the code
  *  does not fight the (very large) upstream union types. */
@@ -57,6 +58,64 @@ export type MarkdownRenderer = (text: string) => DocumentFragment;
 /** One cache budget for the whole transcript, like T3's 500k-character cap. */
 const MAX_CACHE_CHARS = 400_000;
 const ENTRY_OVERHEAD_CHARS = 200;
+/** Below this a whole message parses cheaply; above it the reply is chunked. */
+const SPLIT_MIN_CHARS = 900;
+
+/**
+ * Cuts Markdown at blank lines that close every open block, so each piece renders
+ * exactly as it would inside the whole text (the trick T3 uses while streaming:
+ * the stable prefix stays cached and only the growing tail is re-parsed).
+ *
+ * Returns null when the text uses syntax that can span blocks, in which case the
+ * caller parses the whole message instead.
+ */
+function splitBlocks(text: string): string[] | null {
+	if (text.length < SPLIT_MIN_CHARS) return null;
+	// Raw HTML, container directives, display math and footnotes bind blocks together.
+	if (/^ {0,3}(?:<|:::|\$\$|\\\[|\[\^)/m.test(text)) return null;
+	// Link definitions apply document-wide.
+	if (/^[ \t]*\[[^\]]+\]:/m.test(text)) return null;
+	const lines = text.split('\n');
+	const blocks: string[] = [];
+	let current: string[] = [];
+	let fence: string | null = null;
+	const flush = (): void => {
+		const block = current.join('\n');
+		if (block.trim()) blocks.push(block);
+		current = [];
+	};
+	for (let index = 0; index < lines.length; index++) {
+		const line = lines[index];
+		const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+		if (fence) {
+			current.push(line);
+			if (fenceMatch && line.trimStart().startsWith(fence)) fence = null;
+			continue;
+		}
+		if (fenceMatch) {
+			fence = fenceMatch[1];
+			current.push(line);
+			continue;
+		}
+		current.push(line);
+		if (line.trim() !== '') continue;
+		// Only split when the next non-empty line starts a fresh block: lists,
+		// quotes, tables, fences and indented continuations keep a blank line inside.
+		let next = index + 1;
+		while (next < lines.length && lines[next].trim() === '') next++;
+		if (next >= lines.length) break;
+		const upcoming = lines[next];
+		if (/^[ \t]/.test(upcoming)) continue;
+		if (/^(?:[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$)|>|\||:::|```|~~~)/.test(upcoming)) continue;
+		const previous = [...current].reverse().find((candidate) => candidate.trim() !== '') ?? '';
+		if (/^[ \t]*(?:\||>)/.test(previous)) continue;
+		const trimmed = previous.trim();
+		if (/^[-*+]$/.test(trimmed) || /^\d{1,9}[.)]$/.test(trimmed)) continue;
+		flush();
+	}
+	flush();
+	return blocks.length > 1 ? blocks : null;
+}
 
 export function createMarkdownRenderer(doc: Document): MarkdownRenderer {
 	const cache = new Map<string, { fragment: DocumentFragment; chars: number }>();
@@ -194,7 +253,8 @@ export function createMarkdownRenderer(doc: Document): MarkdownRenderer {
 		const pre = doc.createElement('pre');
 		const code = doc.createElement('code');
 		if (lang) code.className = `language-${lang}`;
-		code.textContent = source;
+		// Tokens are built as nodes, so highlighted code stays injection-proof.
+		code.appendChild(highlightCode(doc, source, lang));
 		pre.appendChild(code);
 		wrap.append(head, pre);
 		return wrap;
@@ -319,6 +379,18 @@ export function createMarkdownRenderer(doc: Document): MarkdownRenderer {
 		return fragment;
 	}
 
+	function renderChunk(chunk: string): DocumentFragment {
+		const cached = cache.get(chunk);
+		if (cached) {
+			cache.delete(chunk);
+			cache.set(chunk, cached);
+			return cached.fragment.cloneNode(true) as DocumentFragment;
+		}
+		const fragment = parse(chunk);
+		remember(chunk, fragment);
+		return fragment.cloneNode(true) as DocumentFragment;
+	}
+
 	return (text: string): DocumentFragment => {
 		const cached = cache.get(text);
 		if (cached) {
@@ -326,6 +398,14 @@ export function createMarkdownRenderer(doc: Document): MarkdownRenderer {
 			cache.delete(text);
 			cache.set(text, cached);
 			return cached.fragment.cloneNode(true) as DocumentFragment;
+		}
+		const chunks = splitBlocks(text);
+		if (chunks) {
+			// Streaming a long reply: every closed chunk is a cache hit, only the tail
+			// is parsed again, and the whole-text entry is never stored.
+			const combined = doc.createDocumentFragment();
+			for (const chunk of chunks) combined.appendChild(renderChunk(chunk));
+			return combined;
 		}
 		const fragment = parse(text);
 		remember(text, fragment);

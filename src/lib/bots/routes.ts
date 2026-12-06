@@ -1,8 +1,30 @@
 import type { Hono, MiddlewareHandler } from 'hono';
-import type { BotManager } from './manager.js';
+import type { BotManager, PromptImage } from './manager.js';
 import { exportBots, importBots, type BotsBundle } from './transfer.js';
 
 type Guard = () => MiddlewareHandler;
+
+/** Images travel as base64 in the JSON body: keep them few and small. */
+const MAX_PROMPT_IMAGES = 4;
+const MAX_PROMPT_IMAGE_BYTES = 4 * 1024 * 1024;
+
+function parsePromptImages(value: unknown): PromptImage[] | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value)) throw new Error('images must be an array');
+	if (value.length > MAX_PROMPT_IMAGES) throw new Error(`at most ${MAX_PROMPT_IMAGES} images per message`);
+	const images: PromptImage[] = [];
+	for (const entry of value) {
+		const record = (entry ?? {}) as { data?: unknown; mimeType?: unknown };
+		if (typeof record.data !== 'string' || typeof record.mimeType !== 'string') {
+			throw new Error('each image needs data and mimeType');
+		}
+		if (!/^image\//.test(record.mimeType)) throw new Error('only image/* attachments are supported');
+		// Base64 is 4/3 of the payload; guard before decoding anything.
+		if (record.data.length * 0.75 > MAX_PROMPT_IMAGE_BYTES) throw new Error('image is larger than 4 MB');
+		images.push({ data: record.data, mimeType: record.mimeType });
+	}
+	return images.length ? images : undefined;
+}
 
 export type BotRouteOptions = {
 	manager: BotManager;
@@ -202,11 +224,30 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	});
 
 	app.post('/api/bots/:id/input', userOnly(), async (c) => {
-		const body = await c.req.json().catch(() => ({})) as { text?: string; mode?: string };
+		const body = await c.req.json().catch(() => ({})) as { text?: string; mode?: string; images?: unknown };
 		if (typeof body.text !== 'string' || !body.text.trim()) return c.json({ error: 'text is required' }, 400);
+		let images: PromptImage[] | undefined;
 		try {
-			await manager.input(c.req.param('id'), body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined);
+			images = parsePromptImages(body.images);
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+		try {
+			await manager.input(
+				c.req.param('id'),
+				body.text,
+				body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined,
+				images,
+			);
 			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/queue/clear', userOnly(), async (c) => {
+		try {
+			return c.json({ cleared: await manager.clearQueue(c.req.param('id')) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}

@@ -95,6 +95,28 @@ describe('renderMarkdown', () => {
 		expect(html('just a line')).toBe('<p>just a line</p>');
 	});
 
+	it('renders a long reply in chunks without splitting lists or code', () => {
+		const filler = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit. '.repeat(20);
+		const text = [
+			filler,
+			'',
+			'- first item',
+			'- second item',
+			'',
+			'Closing paragraph.',
+			'',
+			'```ts',
+			'const x = 1;',
+			'```',
+		].join('\n');
+		const out = html(text);
+		expect(out.match(/<ul>/g)).toHaveLength(1);
+		expect(out).toContain('<li>first item</li>');
+		expect(out).toContain('<li>second item</li>');
+		expect(out).toContain('<p>Closing paragraph.</p>');
+		expect(out).toContain('language-ts');
+	});
+
 	it('hands out independent copies of a cached message', () => {
 		const first = render('**same**');
 		const host = document.createElement('div');

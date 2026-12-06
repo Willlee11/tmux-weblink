@@ -75,6 +75,8 @@ const state = {
 	approvals: [] as Approval[],
 	activeId: null as string | null,
 	items: new Map<string, Item[]>(),
+	/** Pi's pending steering / follow-up queue, per bot. */
+	queues: new Map<string, { steering: string[]; followUp: string[] }>(),
 	ws: null as WebSocket | null,
 	pollTimer: 0,
 	renderQueued: false,
@@ -84,6 +86,10 @@ const state = {
 let renderedItems: { item: Item; snapshot: Snapshot; node: HTMLElement }[] = [];
 /** False once the reader scrolls up; streaming must not yank them back down. */
 let stickToBottom = true;
+/** A long transcript is rendered tail-first; older messages load on demand. */
+const RENDER_PAGE = 200;
+let renderLimit = RENDER_PAGE;
+
 /** One in-flight send at a time; the button is disabled meanwhile. */
 let sending = false;
 let lastRenderAt = 0;
@@ -155,9 +161,9 @@ function applyBotsViewport(): void {
 	if (!view) return;
 	const vv = window.visualViewport;
 	const narrow = window.matchMedia('(max-width: 640px)').matches;
-	// When the sidebar is expanded on a phone it takes the top of the column and
-	// must stay tappable, so only pin the view over the (collapsed) layout area.
-	const sidebarExpanded = !document.querySelector('.sidebar')?.classList.contains('collapsed');
+	// The sidebar is an overlay drawer on a phone; while it is open it must stay
+	// tappable, so the chat is only pinned over the layout when it is closed.
+	const sidebarExpanded = document.querySelector('.sidebar')?.classList.contains('open') === true;
 	if (state.activeId && vv && narrow && !sidebarExpanded) {
 		// Start below the fixed app header, otherwise it covers the bot toolbar.
 		const header = document.querySelector('.fixed-header') as HTMLElement | null;
@@ -426,10 +432,52 @@ function buildView(): void {
 	);
 
 	const composerWrap = el('div', 'bots-composer-wrap');
+	const queueBar = el('div', 'bv-queue');
+	queueBar.id = 'bv-queue';
+	queueBar.hidden = true;
+	const queueText = el('span', 'bv-queue-text');
+	const queueClear = el('button', 'bv-queue-clear', 'Clear');
+	queueClear.type = 'button';
+	queueClear.title = 'Drop the queued messages';
+	queueClear.onclick = () => {
+		if (!state.activeId) return;
+		void api(`/api/bots/${state.activeId}/queue/clear`, { method: 'POST' }).then(
+			() => refreshQueue(),
+			(error) => setComposerError(error instanceof Error ? error.message : String(error)),
+		);
+	};
+	queueBar.append(queueText, queueClear);
+
+	const attachStrip = el('div', 'bv-attach-strip');
+	attachStrip.id = 'bv-attach-strip';
+	attachStrip.hidden = true;
+
 	const composerError = el('div', 'bv-composer-error');
 	composerError.id = 'bv-composer-error';
 	composerError.hidden = true;
+
+	const suggestions = el('div', 'bv-suggest');
+	suggestions.id = 'bv-suggest';
+	suggestions.hidden = true;
+
 	const composer = el('div', 'bots-composer');
+	const attachBtn = el('button', 'bv-attach-btn');
+	attachBtn.type = 'button';
+	attachBtn.id = 'bv-attach';
+	attachBtn.title = 'Attach an image';
+	attachBtn.setAttribute('aria-label', 'Attach an image');
+	attachBtn.innerHTML = icon('attach', 'width="18" height="18"');
+	const filePicker = el('input');
+	filePicker.type = 'file';
+	filePicker.accept = 'image/*';
+	filePicker.multiple = true;
+	filePicker.hidden = true;
+	attachBtn.onclick = () => filePicker.click();
+	filePicker.onchange = () => {
+		for (const file of Array.from(filePicker.files ?? [])) void addAttachment(file);
+		filePicker.value = '';
+	};
+
 	const input = el('textarea');
 	input.id = 'bots-input';
 	input.rows = 1;
@@ -442,27 +490,54 @@ function buildView(): void {
 	const touchKeyboard = window.matchMedia('(pointer: coarse)').matches;
 	if (!touchKeyboard) input.enterKeyHint = 'send';
 	input.onkeydown = (event) => {
+		if (suggestionKeydown(event)) return;
 		if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
 		if (touchKeyboard || event.keyCode === 229) return;
 		event.preventDefault();
 		void sendInput();
 	};
-	input.oninput = () => setComposerError(null);
+	input.oninput = () => {
+		setComposerError(null);
+		autoGrow(input);
+		refreshSuggestions();
+	};
+	input.onclick = () => refreshSuggestions();
+	input.addEventListener('paste', (event) => {
+		const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
+		if (files.length === 0) return;
+		event.preventDefault();
+		for (const file of files) void addAttachment(file);
+	});
 	const send = el('button', 'btn primary');
 	send.id = 'bv-send';
 	send.title = 'Send';
 	send.setAttribute('aria-label', 'Send');
 	send.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 	send.onclick = () => void sendInput();
-	composer.append(input, send);
+	composer.append(attachBtn, input, send);
 	// The field is the whole row: tapping the padding next to it focuses the
 	// textarea too, instead of doing nothing.
 	composer.addEventListener('click', (event) => {
 		const target = event.target as HTMLElement | null;
+		if (target?.closest('button')) closeSuggestions();
 		if (target?.closest('button')) return;
 		if (document.activeElement !== input) input.focus();
 	});
-	composerWrap.append(composerError, composer);
+	// Dropping an image anywhere on the composer attaches it.
+	composerWrap.addEventListener('dragover', (event) => {
+		if (!event.dataTransfer) return;
+		event.preventDefault();
+		composerWrap.classList.add('drop-target');
+	});
+	composerWrap.addEventListener('dragleave', () => composerWrap.classList.remove('drop-target'));
+	composerWrap.addEventListener('drop', (event) => {
+		event.preventDefault();
+		composerWrap.classList.remove('drop-target');
+		const files = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith('image/'));
+		for (const file of files) void addAttachment(file);
+	});
+
+	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer);
 
 	view.append(head, messages, jump, composerWrap, modeMenu, moreMenu);
 	document.querySelector('.main-area')?.appendChild(view);
@@ -485,19 +560,252 @@ function setSending(value: boolean): void {
 	button.title = value ? 'Sending…' : 'Send';
 }
 
+/** Images waiting to be sent with the next message. */
+const attachments: { data: string; mimeType: string; name: string; preview: string }[] = [];
+const MAX_ATTACHMENTS = 4;
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+
+function autoGrow(input: HTMLTextAreaElement): void {
+	input.style.height = 'auto';
+	const max = window.matchMedia('(max-width: 640px)').matches ? 132 : 160;
+	input.style.height = `${Math.min(max, input.scrollHeight)}px`;
+}
+
+function renderAttachments(): void {
+	const strip = document.getElementById('bv-attach-strip');
+	if (!strip) return;
+	strip.textContent = '';
+	strip.hidden = attachments.length === 0;
+	attachments.forEach((attachment, index) => {
+		const chip = el('span', 'bv-attach-chip');
+		const image = el('img');
+		image.src = attachment.preview;
+		image.alt = attachment.name;
+		const remove = el('button', 'bv-attach-remove', '×');
+		remove.type = 'button';
+		remove.title = `Remove ${attachment.name}`;
+		remove.setAttribute('aria-label', `Remove ${attachment.name}`);
+		remove.onclick = () => {
+			attachments.splice(index, 1);
+			renderAttachments();
+		};
+		chip.append(image, remove);
+		strip.appendChild(chip);
+	});
+}
+
+async function addAttachment(file: File): Promise<void> {
+	if (!file.type.startsWith('image/')) {
+		setComposerError('Only image attachments are supported.');
+		return;
+	}
+	if (attachments.length >= MAX_ATTACHMENTS) {
+		setComposerError(`At most ${MAX_ATTACHMENTS} images per message.`);
+		return;
+	}
+	if (file.size > MAX_ATTACHMENT_BYTES) {
+		setComposerError('Images must be smaller than 4 MB.');
+		return;
+	}
+	const preview = await new Promise<string>((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(String(reader.result ?? ''));
+		reader.onerror = () => reject(new Error('could not read the image'));
+		reader.readAsDataURL(file);
+	});
+	const comma = preview.indexOf(',');
+	attachments.push({
+		data: preview.slice(comma + 1),
+		mimeType: file.type,
+		name: file.name || 'image',
+		preview,
+	});
+	setComposerError(null);
+	renderAttachments();
+}
+
+function refreshQueue(): void {
+	const bar = document.getElementById('bv-queue');
+	if (!bar) return;
+	const queue = state.activeId ? state.queues.get(state.activeId) : undefined;
+	const steering = queue?.steering.length ?? 0;
+	const followUp = queue?.followUp.length ?? 0;
+	if (steering + followUp === 0) {
+		bar.hidden = true;
+		return;
+	}
+	const parts: string[] = [];
+	if (steering) parts.push(`${steering} steering`);
+	if (followUp) parts.push(`${followUp} follow-up`);
+	bar.hidden = false;
+	const label = bar.querySelector('.bv-queue-text');
+	if (label) label.textContent = `Queued · ${parts.join(' · ')}`;
+}
+
+// ── composer suggestions (/ commands and @ files) ──────────────────────────
+type Suggestion = { kind: 'prompt' | 'skill' | 'file'; label: string; detail: string; value: string };
+let suggestionItems: Suggestion[] = [];
+let suggestionIndex = 0;
+let suggestionRange: { start: number; end: number } | null = null;
+let fileEntries: { dir: string; entries: { name: string; type: string }[] } | null = null;
+
+function closeSuggestions(): void {
+	const panel = document.getElementById('bv-suggest');
+	if (panel) panel.hidden = true;
+	suggestionItems = [];
+	suggestionRange = null;
+}
+
+function renderSuggestions(): void {
+	const panel = document.getElementById('bv-suggest');
+	if (!panel) return;
+	panel.textContent = '';
+	if (suggestionItems.length === 0) {
+		panel.hidden = true;
+		return;
+	}
+	panel.hidden = false;
+	suggestionItems.forEach((item, index) => {
+		const row = el('button', `bv-suggest-item${index === suggestionIndex ? ' active' : ''}`);
+		row.type = 'button';
+		row.innerHTML =
+			`<span class="bv-suggest-kind">${item.kind === 'file' ? '@' : '/'}</span>` +
+			`<span class="bv-suggest-label">${escapeHtml(item.label)}</span>` +
+			`<span class="bv-suggest-detail">${escapeHtml(item.detail)}</span>`;
+		row.onmousedown = (event) => event.preventDefault();
+		row.onclick = () => acceptSuggestion(index);
+		panel.appendChild(row);
+	});
+}
+
+function escapeHtml(value: string): string {
+	return value.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char] as string);
+}
+
+async function refreshSuggestions(): Promise<void> {
+	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
+	if (!input) return;
+	const caret = input.selectionStart ?? input.value.length;
+	const before = input.value.slice(0, caret);
+	const match = /(^|\s)([/@])([^\s]*)$/.exec(before);
+	if (!match) {
+		closeSuggestions();
+		return;
+	}
+	const trigger = match[2] as '/' | '@';
+	const query = match[3];
+	const start = caret - query.length - 1;
+	suggestionRange = { start, end: caret };
+	if (trigger === '/') {
+		const catalog = state.catalog;
+		const prompts: Suggestion[] = (catalog?.prompts ?? []).map((prompt) => ({
+			kind: 'prompt' as const,
+			label: `/${prompt.name}`,
+			detail: 'prompt template',
+			value: `/${prompt.name} `,
+		}));
+		const skills: Suggestion[] = (catalog?.skills ?? []).map((skill) => ({
+			kind: 'skill' as const,
+			label: `/skill:${skill.name}`,
+			detail: skill.description || 'skill',
+			value: `/skill:${skill.name} `,
+		}));
+		suggestionItems = [...prompts, ...skills]
+			.filter((item) => item.label.toLowerCase().includes(query.toLowerCase()) || item.detail.toLowerCase().includes(query.toLowerCase()))
+			.slice(0, 8);
+		suggestionIndex = 0;
+		renderSuggestions();
+		return;
+	}
+	// '@' completes paths inside the bot's project directory.
+	const bot = activeBot();
+	if (!bot) {
+		closeSuggestions();
+		return;
+	}
+	const slash = query.lastIndexOf('/');
+	const dir = slash >= 0 ? `${bot.projectPath}/${query.slice(0, slash)}` : bot.projectPath;
+	const prefix = slash >= 0 ? query.slice(slash + 1) : query;
+	try {
+		const listing = await api<{ entries: { name: string; type: string }[] }>(`/api/fs/list?path=${encodeURIComponent(dir)}`);
+		const entries = (listing.entries ?? []).filter((entry) => entry.name.toLowerCase().startsWith(prefix.toLowerCase())).slice(0, 8);
+		suggestionItems = entries.map((entry) => {
+			const base = slash >= 0 ? query.slice(0, slash + 1) : '';
+			return {
+				kind: 'file' as const,
+				label: `@${base}${entry.name}${entry.type === 'dir' ? '/' : ''}`,
+				detail: entry.type === 'dir' ? 'directory' : 'file',
+				value: `@${base}${entry.name}${entry.type === 'dir' ? '/' : ' '}`,
+			};
+		});
+		suggestionIndex = 0;
+		renderSuggestions();
+	} catch {
+		closeSuggestions();
+	}
+}
+
+function acceptSuggestion(index: number): void {
+	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
+	const item = suggestionItems[index];
+	if (!input || !item || !suggestionRange) return;
+	const { start, end } = suggestionRange;
+	input.value = `${input.value.slice(0, start)}${item.value}${input.value.slice(end)}`;
+	const caret = start + item.value.length;
+	closeSuggestions();
+	input.focus();
+	input.setSelectionRange(caret, caret);
+	autoGrow(input);
+}
+
+/** Returns true when the key was consumed by the suggestion panel. */
+function suggestionKeydown(event: KeyboardEvent): boolean {
+	const panel = document.getElementById('bv-suggest');
+	if (!panel || panel.hidden || suggestionItems.length === 0) return false;
+	if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+		event.preventDefault();
+		const delta = event.key === 'ArrowDown' ? 1 : -1;
+		suggestionIndex = (suggestionIndex + delta + suggestionItems.length) % suggestionItems.length;
+		renderSuggestions();
+		return true;
+	}
+	if (event.key === 'Enter' || event.key === 'Tab') {
+		event.preventDefault();
+		acceptSuggestion(suggestionIndex);
+		return true;
+	}
+	if (event.key === 'Escape') {
+		event.preventDefault();
+		closeSuggestions();
+		return true;
+	}
+	return false;
+}
+
 async function sendInput(): Promise<void> {
 	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
-	if (!input || !state.activeId || sending || !input.value.trim()) return;
+	if (!input || !state.activeId || sending) return;
+	if (!input.value.trim() && attachments.length === 0) return;
 	const botId = state.activeId;
-	const text = input.value;
+	const text = input.value.trim() ? input.value : 'See the attached image';
+	const images = attachments.map(({ data, mimeType }) => ({ data, mimeType }));
 	setComposerError(null);
 	setSending(true);
 	try {
 		// The server steers a running bot (Pi queues the message for after the
 		// current turn's tool calls) instead of rejecting it.
-		await api(`/api/bots/${botId}/input`, { method: 'POST', body: JSON.stringify({ text }) });
+		await api(`/api/bots/${botId}/input`, {
+			method: 'POST',
+			body: JSON.stringify({ text, images: images.length ? images : undefined }),
+		});
 		// Keep anything typed while the request was in flight.
-		if (input.value === text) input.value = '';
+		if (input.value === text) {
+			input.value = '';
+			autoGrow(input);
+		}
+		closeSuggestions();
+		attachments.length = 0;
+		renderAttachments();
 		stickToBottom = true;
 	} catch (error) {
 		// Never clear on failure: the text stays put and the reason is visible
@@ -545,6 +853,16 @@ async function openBot(id: string): Promise<void> {
 	state.activeId = id;
 	renderedItems = [];
 	stickToBottom = true;
+	attachments.length = 0;
+	renderAttachments();
+	refreshQueue();
+	closeSuggestions();
+	const composerInput = document.getElementById('bots-input') as HTMLTextAreaElement | null;
+	if (composerInput) {
+		composerInput.value = '';
+		autoGrow(composerInput);
+	}
+	setComposerError(null);
 	const jumpButton = document.getElementById('bv-jump');
 	if (jumpButton) jumpButton.hidden = true;
 	// Same behaviour as opening a tmux session on a phone: get the sidebar out of
@@ -772,7 +1090,9 @@ function renderTranscript(): void {
 	const box = document.getElementById('bots-messages');
 	if (!box || !state.activeId) return;
 	if (document.getElementById('bots-view')?.hidden) return;
-	const items = state.items.get(state.activeId) || [];
+	const all = state.items.get(state.activeId) || [];
+	const hidden = Math.max(0, all.length - renderLimit);
+	const items = hidden ? all.slice(hidden) : all;
 	const follow = stickToBottom;
 	// A snapshot event, or a different bot, cannot be patched in place.
 	const structural =
@@ -807,7 +1127,34 @@ function renderTranscript(): void {
 			entry.snapshot = snapshot;
 		}
 	}
+	syncEarlierButton(box, hidden);
 	if (follow) box.scrollTop = box.scrollHeight;
+}
+
+/** One button at the top of the transcript that unfolds older messages. */
+function syncEarlierButton(box: HTMLElement, hidden: number): void {
+	const existing = box.querySelector(':scope > .bv-earlier') as HTMLButtonElement | null;
+	if (hidden === 0) {
+		existing?.remove();
+		return;
+	}
+	const label = `Show earlier messages (${hidden})`;
+	if (existing) {
+		if (existing.textContent !== label) existing.textContent = label;
+		return;
+	}
+	const button = el('button', 'bv-earlier', label);
+	button.type = 'button';
+	button.onclick = () => {
+		// Keep the reader's place: the transcript grows above the viewport.
+		const previousHeight = box.scrollHeight;
+		const previousTop = box.scrollTop;
+		renderLimit += RENDER_PAGE;
+		renderedItems = [];
+		renderTranscript();
+		box.scrollTop = previousTop + (box.scrollHeight - previousHeight);
+	};
+	box.prepend(button);
 }
 
 function renderTool(item: ToolItem): HTMLElement {
@@ -897,6 +1244,12 @@ function handleEvent(event: Record<string, unknown>): void {
 	const items = state.items.get(botId) || [];
 	if (type === 'snapshot') {
 		state.items.set(botId, []);
+	} else if (type === 'queue') {
+		state.queues.set(botId, {
+			steering: Array.isArray(event.steering) ? (event.steering as string[]) : [],
+			followUp: Array.isArray(event.followUp) ? (event.followUp as string[]) : [],
+		});
+		refreshQueue();
 	} else if (type === 'user') {
 		// A message we just sent: follow it to the bottom even if the reader had
 		// scrolled up while the previous turn streamed.

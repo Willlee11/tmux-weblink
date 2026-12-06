@@ -23,7 +23,33 @@ const MAX_CONCURRENT_PER_PROJECT = 8;
 /** Statuses in which a new message must steer the run instead of starting one. */
 const BUSY_STATUSES: BotInstance['status'][] = ['starting', 'running', 'waiting_input', 'waiting_approval'];
 
+/** A prompt image, as Pi's RPC expects it (base64 payload without a data: prefix). */
+export type PromptImage = { data: string; mimeType: string };
+
 type Listener = (event: BotEvent) => void;
+
+/** Pi queues message objects; the client only needs a one-line preview. */
+function queueTexts(value: unknown): string[] {
+	if (!Array.isArray(value)) return [];
+	return value
+		.map((entry) => {
+			if (typeof entry === 'string') return entry;
+			if (!entry || typeof entry !== 'object') return '';
+			const record = entry as Record<string, unknown>;
+			if (typeof record.text === 'string') return record.text;
+			const content = record.content;
+			if (!Array.isArray(content)) return '';
+			return content
+				.map((part) =>
+					part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+						? String((part as { text: string }).text)
+						: '',
+				)
+				.join('');
+		})
+		.map((text) => text.replace(/\s+/g, ' ').trim())
+		.filter(Boolean);
+}
 
 export class BotManager {
 	readonly store = getBotStore();
@@ -294,6 +320,14 @@ export class BotManager {
 					at,
 				});
 				break;
+			case 'queue_update':
+				this.emit(botId, {
+					type: 'queue',
+					steering: queueTexts(raw.steering),
+					followUp: queueTexts(raw.followUp),
+					at,
+				});
+				break;
 			case 'extension_ui_request':
 				this.handleUiRequest(botId, raw);
 				break;
@@ -434,7 +468,7 @@ export class BotManager {
 	}
 
 	// ── user actions ────────────────────────────────────────────────────────
-	async input(id: string, text: string, mode?: 'steer' | 'follow_up'): Promise<void> {
+	async input(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[]): Promise<void> {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
 		// Pi may exit once a turn settles, so a finished bot is revived from its
@@ -458,6 +492,9 @@ export class BotManager {
 		const at = new Date().toISOString();
 		this.emit(id, { type: 'user', text, at });
 		const command: Record<string, unknown> = { type: 'prompt', message: text };
+		if (images?.length) {
+			command.images = images.map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }));
+		}
 		// A message written while the bot is working steers the current run: Pi queues
 		// it for after the running turn's tool calls instead of starting a second run
 		// (which it would reject). Passing the behavior while idle is harmless.
@@ -476,6 +513,15 @@ export class BotManager {
 			}
 			throw error;
 		}
+	}
+
+	/** Drop Pi's queued steering / follow-up messages and return their text. */
+	async clearQueue(id: string): Promise<string[]> {
+		const rpc = this.runtimes.get(id);
+		if (!rpc) throw new Error('bot is not running');
+		const response = await rpc.request({ type: 'clear_queue' }, 10_000);
+		const data = (response.data ?? {}) as Record<string, unknown>;
+		return [...queueTexts(data.steering), ...queueTexts(data.followUp)];
 	}
 
 	stop(id: string, cascade = true): void {
