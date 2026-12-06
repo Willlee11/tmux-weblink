@@ -1462,6 +1462,7 @@ export function renderShell(cfg: ShellConfig): string {
 <div class="popover-backdrop" id="settings-backdrop"></div>
 <div class="settings-popover" id="settings-popover">
 <div style="padding:1px 2px 6px;font-size:10px;color:var(--panel-muted);opacity:.8;font-family:var(--font-mono)">tmux-weblink v${version}</div>
+  <div id="set-viewport-info" style="padding:0 2px 6px;font-size:10px;color:var(--panel-muted);opacity:.7;font-family:var(--font-mono);line-height:1.5">viewport —</div>
   <div style="padding:4px 0">
     <button class="theme-option" data-theme="vscode" title="VS Code"><span class="theme-dot" style="background:#007acc"></span>VS Code${theme.template === 'vscode' ? '<span class="theme-check">✓</span>' : ''}</button>
     <button class="theme-option" data-theme="ghostty" title="Ghostty"><span class="theme-dot" style="background:#ff5f00"></span>Ghostty${theme.template === 'ghostty' ? '<span class="theme-check">✓</span>' : ''}</button>

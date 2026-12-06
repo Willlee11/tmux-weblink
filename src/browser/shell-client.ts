@@ -1399,6 +1399,23 @@ feNewBtn.addEventListener('click', async () => {
 // ── Settings popover ──
 
 const forceNarrowToggle = document.getElementById('force-narrow-toggle') as HTMLInputElement | null;
+
+// Layout diagnostics in the settings popover: the numbers needed to tell a stale
+// viewport reading from real browser chrome (Safari's toolbar) eating the bottom.
+function refreshViewportInfo(): void {
+	const el = document.getElementById('set-viewport-info');
+	if (!el) return;
+	const vv = window.visualViewport;
+	const standalone = window.matchMedia('(display-mode: standalone)').matches;
+	el.textContent = [
+		`inner ${Math.round(window.innerHeight)}`,
+		`vv ${vv ? Math.round(vv.height) : '—'}`,
+		`scroll ${Math.round(window.scrollY)}`,
+		standalone ? 'standalone' : 'browser',
+	].join(' · ');
+}
+document.getElementById('settings-popover')?.addEventListener('click', () => setTimeout(refreshViewportInfo, 0));
+window.visualViewport?.addEventListener('resize', refreshViewportInfo);
 if (forceNarrowToggle) {
 	forceNarrowToggle.checked = forceNarrowEnabled();
 	forceNarrowToggle.addEventListener('change', () => {
