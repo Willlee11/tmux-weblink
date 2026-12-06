@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { WebSocket } from 'ws';
@@ -23,6 +23,53 @@ const MAX_CONCURRENT_PER_PROJECT = 8;
 
 /** Statuses in which a new message must steer the run instead of starting one. */
 const BUSY_STATUSES: BotInstance['status'][] = ['starting', 'running', 'waiting_input', 'waiting_approval'];
+
+/**
+ * Context footprint recorded in a Pi session file: the last assistant message's
+ * prompt + output tokens. Reading it keeps "ctx 45.2k / 1M" visible after a hub
+ * restart or when reopening a chat that predates the telemetry events.
+ */
+export function readSessionContextUsage(sessionFile: string, tailBytes = 512 * 1024): number {
+	let fd: number | null = null;
+	try {
+		fd = openSync(sessionFile, 'r');
+		const size = fstatSync(fd).size;
+		const start = Math.max(0, size - tailBytes);
+		const length = size - start;
+		if (length <= 0) return 0;
+		const buffer = Buffer.alloc(length);
+		readSync(fd, buffer, 0, length, start);
+		const lines = buffer.toString('utf8').split('\n');
+		for (let index = lines.length - 1; index >= 0; index--) {
+			const line = lines[index]?.trim();
+			if (!line) continue;
+			let entry: Record<string, unknown>;
+			try {
+				entry = JSON.parse(line) as Record<string, unknown>;
+			} catch {
+				// The first line of a tail slice is usually cut in half.
+				continue;
+			}
+			const message = entry.message as Record<string, unknown> | undefined;
+			if (!message || message.role !== 'assistant') continue;
+			const usage = message.usage as Usage | undefined;
+			if (!usage) continue;
+			const used = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0);
+			if (used > 0) return used;
+		}
+		return 0;
+	} catch {
+		return 0;
+	} finally {
+		if (fd !== null) {
+			try {
+				closeSync(fd);
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+}
 
 /** A prompt image, as Pi's RPC expects it (base64 payload without a data: prefix). */
 export type PromptImage = { data: string; mimeType: string };
@@ -67,6 +114,8 @@ export class BotManager {
 	private queues = new Map<string, { steering: string[]; followUp: string[] }>();
 	/** Per-bot throughput tracker (same maths as pi-open-tui's footer). */
 	private telemetry = new Map<string, TelemetryTracker>();
+	/** Last known context footprint per bot, seeded from the session file. */
+	private contextUsage = new Map<string, number>();
 	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
@@ -250,6 +299,8 @@ export class BotManager {
 		this.queues.delete(inst.id);
 		this.telemetry.delete(inst.id);
 		this.tracker(inst.id).agentStart();
+		this.contextUsage.delete(inst.id);
+		this.contextUsedFor(inst.id);
 		inst.status = 'starting';
 		inst.pid = undefined;
 		this.store.saveInstance(inst);
@@ -287,7 +338,7 @@ export class BotManager {
 				const turn = this.tracker(botId).turnEnd();
 				if (turn) {
 					// Persisted: reopening the chat still shows how fast that turn was.
-					this.emit(botId, { type: 'telemetry', turn, contextUsed: this.tracker(botId).contextUsed(), at });
+					this.emit(botId, { type: 'telemetry', turn, contextUsed: this.contextUsedFor(botId), at });
 				}
 				break;
 			}
@@ -306,6 +357,7 @@ export class BotManager {
 				const message = raw.message as Record<string, unknown> | undefined;
 				if (message?.role === 'assistant') {
 					this.tracker(botId).messageEnd(message.usage as Usage | undefined);
+					this.tracker(botId).noteUsage(message.usage as Usage | undefined);
 					this.sendLiveTelemetry(botId, at, true);
 				}
 				if (message) {
@@ -334,6 +386,8 @@ export class BotManager {
 								: null;
 				if (!kind) break;
 				this.tracker(botId).observeDelta(String(update.delta || ''));
+				// Providers that stream usage let the context figure update mid-turn.
+				this.tracker(botId).noteUsage(raw.usage as Usage | undefined);
 				this.sendLiveTelemetry(botId, at);
 				const message = raw.message as Record<string, unknown> | undefined;
 				this.emit(botId, {
@@ -704,7 +758,9 @@ export class BotManager {
 		const queue = this.queues.get(id) ?? { steering: [], followUp: [] };
 		ws.send(JSON.stringify({ type: 'queue', steering: queue.steering, followUp: queue.followUp, at: new Date().toISOString() }));
 		const live = this.telemetry.get(id)?.live() ?? null;
-		ws.send(JSON.stringify({ type: 'telemetry', live, contextUsed: this.telemetry.get(id)?.contextUsed() ?? 0, at: new Date().toISOString() }));
+		// contextUsedFor() falls back to the session file, so reopening a chat (or
+		// reconnecting after a restart) still shows the context footprint.
+		ws.send(JSON.stringify({ type: 'telemetry', live, contextUsed: this.contextUsedFor(id), at: new Date().toISOString() }));
 		ws.on('close', () => this.sockets.get(id)?.delete(ws));
 		// Phones drop off the network without a close frame; ping and reap, so the
 		// client's reconnect always gets a clean stream instead of a half-open one.
@@ -745,6 +801,21 @@ export class BotManager {
 		this.emit(id, { type: 'queue', steering: [], followUp: [], at: new Date().toISOString() });
 	}
 
+	contextUsedFor(id: string): number {
+		const live = this.tracker(id).contextUsed();
+		if (live > 0) {
+			this.contextUsage.set(id, live);
+			return live;
+		}
+		const cached = this.contextUsage.get(id);
+		if (cached && cached > 0) return cached;
+		const inst = this.store.getInstance(id);
+		if (!inst) return 0;
+		const seeded = readSessionContextUsage(inst.sessionFile);
+		if (seeded > 0) this.contextUsage.set(id, seeded);
+		return seeded;
+	}
+
 	private tracker(id: string): TelemetryTracker {
 		let tracker = this.telemetry.get(id);
 		if (!tracker) {
@@ -762,7 +833,7 @@ export class BotManager {
 		const last = this.telemetrySentAt.get(id) ?? 0;
 		if (!force && now - last < 400) return;
 		this.telemetrySentAt.set(id, now);
-		this.broadcast(id, { type: 'telemetry', live, contextUsed: this.tracker(id).contextUsed(), at });
+		this.broadcast(id, { type: 'telemetry', live, contextUsed: this.contextUsedFor(id), at });
 	}
 
 	private broadcast(id: string, event: BotEvent): void {

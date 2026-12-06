@@ -80,3 +80,29 @@ describe('TelemetryTracker', () => {
 		expect(tracker.turnEnd()).toBeNull();
 	});
 });
+
+describe('readSessionContextUsage', () => {
+	it('uses the last assistant usage recorded in the session file', async () => {
+		const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+		const os = await import('node:os');
+		const path = await import('node:path');
+		const { readSessionContextUsage } = await import('../src/lib/bots/manager.js');
+		const dir = mkdtempSync(path.join(os.tmpdir(), 'tw-telemetry-'));
+		const file = path.join(dir, 'session.jsonl');
+		writeFileSync(
+			file,
+			[
+				JSON.stringify({ type: 'message', message: { role: 'assistant', usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } } }),
+				JSON.stringify({ type: 'message', message: { role: 'user', content: [] } }),
+				JSON.stringify({ type: 'message', message: { role: 'assistant', usage: { input: 100, output: 20, cacheRead: 300, cacheWrite: 0 } } }),
+			].join('\n'),
+		);
+		expect(readSessionContextUsage(file)).toBe(420);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('returns 0 for a missing file', async () => {
+		const { readSessionContextUsage } = await import('../src/lib/bots/manager.js');
+		expect(readSessionContextUsage('/nonexistent/session.jsonl')).toBe(0);
+	});
+});

@@ -80,7 +80,8 @@ export class TelemetryTracker {
 		this.samples = [];
 		this.lastLive = null;
 		this.totals = zeroTotals();
-		this.lastUsage = null;
+		// `lastUsage` is kept: the context footprint should not blink out between
+		// turns, it is replaced by the next usage report.
 	}
 
 	agentSettled(): void {
@@ -123,6 +124,13 @@ export class TelemetryTracker {
 		const window = this.windowTps();
 		if (window !== null && window > 0) return { tps: window, stale: false };
 		return { tps: this.lastLive, stale: true };
+	}
+
+	/** Provider usage seen mid-stream; only the context footprint uses it. */
+	noteUsage(usage: Usage | undefined): void {
+		if (!usage) return;
+		const used = finite(usage.input) + finite(usage.cacheRead) + finite(usage.cacheWrite) + finite(usage.output);
+		if (used > 0) this.lastUsage = usage;
 	}
 
 	messageEnd(usage: Usage | undefined): void {
