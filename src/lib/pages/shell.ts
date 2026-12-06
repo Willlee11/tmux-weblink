@@ -293,6 +293,12 @@ export function renderShell(cfg: ShellConfig): string {
   /* Bots merged into session groups */
   .session-item.bot-item { border-left: 2px solid color-mix(in srgb, var(--bot-status, var(--panel-accent)) 45%, transparent); }
   /* The bot glyph carries the run state (colour set per row in shell-client). */
+  /* Sub-bots sit under their parent, indented and marked. */
+  .session-item.bot-item.bot-child { padding-left: 24px; }
+  .session-item.bot-item.bot-child::before {
+    content: '└'; font-size: 10px; color: var(--panel-muted); opacity: 0.55;
+    margin-right: 2px; flex: 0 0 auto;
+  }
   .session-item.bot-item .bot-icon {
     width: 17px; height: 17px; flex-shrink: 0;
     fill: var(--bot-status, var(--panel-accent));
@@ -921,6 +927,27 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-resume:disabled { opacity: 0.5; }
   .bots-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--panel-muted); }
 
+  /* Sub-bot strip above the transcript: what this bot spawned, tap to open. */
+  .bv-children {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 12px; border-bottom: 1px solid var(--panel-border);
+    background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 40%);
+    flex-shrink: 0;
+  }
+  .bv-children[hidden] { display: none; }
+  .bv-children-label { font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--panel-muted); }
+  .bv-child {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--panel-border); background: var(--page-bg);
+    color: var(--page-fg); font: inherit; font-size: 11px; cursor: pointer;
+    touch-action: manipulation; max-width: 46vw;
+  }
+  .bv-child:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  .bv-child-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+  @media (pointer: coarse) { .bv-child { min-height: 32px; } }
+
   .bots-messages {
     flex: 1; overflow-y: auto; padding: 14px 16px;
     display: flex; flex-direction: column; gap: 10px;
@@ -1269,7 +1296,28 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-menu-item { padding: 12px 10px; }
     .bv-menu-text b { font-size: 13.5px; }
     .bv-menu-text span { font-size: 12px; }
-    .bots-messages { padding: 10px; }
+    /* Sub-bot strip above the transcript: what this bot spawned, tap to open. */
+  .bv-children {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    padding: 6px 12px; border-bottom: 1px solid var(--panel-border);
+    background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 40%);
+    flex-shrink: 0;
+  }
+  .bv-children[hidden] { display: none; }
+  .bv-children-label { font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--panel-muted); }
+  .bv-child {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--panel-border); background: var(--page-bg);
+    color: var(--page-fg); font: inherit; font-size: 11px; cursor: pointer;
+    touch-action: manipulation; max-width: 46vw;
+  }
+  .bv-child:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  .bv-child-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+  @media (pointer: coarse) { .bv-child { min-height: 32px; } }
+
+  .bots-messages { padding: 10px; }
     .bv-msg { max-width: 100%; font-size: 14px; }
     .bv-text code, .bv-user code { font-size: 12.5px; }
     .bv-code code { font-size: 12px; }

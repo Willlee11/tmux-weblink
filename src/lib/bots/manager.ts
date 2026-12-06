@@ -261,6 +261,16 @@ export class BotManager {
 		mkdirSync(this.store.sessionsDir(id), { recursive: true, mode: 0o700 });
 		this.store.saveInstance(inst);
 		this.emit(inst.id, { type: 'status', status: 'queued', at: now });
+		if (parent) {
+			// The parent's transcript shows its own orchestration, otherwise sub-bots
+			// appear out of nowhere (or look like they never happened).
+			this.emit(parent.id, {
+				type: 'notice',
+				level: 'info',
+				text: `Sub-bot started: ${inst.title} (depth ${inst.depth})`,
+				at: now,
+			});
+		}
 		this.pump();
 		return inst;
 	}
@@ -952,10 +962,19 @@ export class BotManager {
 	private setStatus(id: string, status: BotStatus, error?: string): void {
 		const inst = this.store.getInstance(id);
 		if (!inst) return;
+		const finished = TERMINAL_STATUSES.includes(status) && !TERMINAL_STATUSES.includes(inst.status);
 		inst.status = status;
 		if (error) inst.lastError = error;
 		this.store.saveInstance(inst);
 		this.emit(id, { type: 'status', status, at: new Date().toISOString(), error });
+		if (finished && inst.parentBotId) {
+			this.emit(inst.parentBotId, {
+				type: 'notice',
+				level: status === 'failed' ? 'warn' : 'info',
+				text: `Sub-bot ${status}: ${inst.title}${error ? ` — ${error}` : ''}`,
+				at: new Date().toISOString(),
+			});
+		}
 		if (TERMINAL_STATUSES.includes(status)) this.pump();
 	}
 }

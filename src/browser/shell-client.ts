@@ -200,7 +200,7 @@ function sessionGroupLabel(path: string, allPaths: string[], home?: string): str
 
 // Local sessions clustered by working directory: one header per path (showing
 // only the short tail, full path in the title) with plain session-name rows.
-type SidebarBot = { id: string; title: string; projectPath: string; status: string };
+type SidebarBot = { id: string; title: string; projectPath: string; status: string; parentBotId?: string };
 
 const BOT_STATUS_COLOR: Record<string, string> = {
 	running: 'var(--panel-success)',
@@ -213,10 +213,10 @@ const BOT_STATUS_COLOR: Record<string, string> = {
 
 function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	const row = document.createElement('div');
-	row.className = 'session-item bot-item';
+	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}`;
 	row.setAttribute('data-bot-id', bot.id);
 	row.dataset.status = bot.status;
-	row.title = `Bot · ${bot.status.replace(/_/g, ' ')} · ${bot.projectPath}`;
+	row.title = `Bot · ${bot.status.replace(/_/g, ' ')}${bot.parentBotId ? ' · sub-bot' : ''} · ${bot.projectPath}`;
 	// The state colours the bot glyph itself: a 6px dot on the far right was easy
 	// to miss, while the icon is already the row's anchor.
 	row.style.setProperty('--bot-status', BOT_STATUS_COLOR[bot.status] ?? 'var(--panel-muted)');
@@ -306,7 +306,14 @@ function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; 
 		for (const s of list) {
 			body.appendChild(agentId ? makeAgentSessionItem(s, agentId, online) : makeLocalSessionItem(s));
 		}
-		for (const bot of botsByPath.get(path) || []) body.appendChild(sidebarBotRow(bot));
+		// Parents first, their sub-bots directly underneath, so a spawn is visible.
+		const folderBots = botsByPath.get(path) || [];
+		const ordered: SidebarBot[] = [];
+		for (const bot of folderBots.filter((entry) => !entry.parentBotId)) {
+			ordered.push(bot, ...folderBots.filter((entry) => entry.parentBotId === bot.id));
+		}
+		for (const bot of folderBots) if (!ordered.includes(bot)) ordered.push(bot);
+		for (const bot of ordered) body.appendChild(sidebarBotRow(bot));
 		sidebarContent.appendChild(header);
 		sidebarContent.appendChild(body);
 	}

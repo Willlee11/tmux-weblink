@@ -336,6 +336,28 @@ function renderTelemetry(): void {
 	bar.hidden = !hasContent;
 }
 
+/** Sub-bots this bot spawned: shown above the transcript, tap to open one. */
+function renderChildren(): void {
+	const strip = document.getElementById('bv-children');
+	if (!strip) return;
+	const parentId = state.activeId;
+	const kids = parentId ? state.bots.filter((bot) => bot.parentBotId === parentId) : [];
+	strip.textContent = '';
+	strip.hidden = kids.length === 0;
+	if (kids.length === 0) return;
+	const running = kids.filter((bot) => ['running', 'starting', 'waiting_input', 'waiting_approval', 'queued'].includes(bot.status)).length;
+	const label = el('span', 'bv-children-label', running > 0 ? `Sub-bots · ${running} active / ${kids.length}` : `Sub-bots · ${kids.length}`);
+	strip.appendChild(label);
+	for (const kid of kids) {
+		const row = el('button', 'bv-child');
+		row.type = 'button';
+		row.title = `${kid.title} · ${kid.status} · depth ${kid.depth}`;
+		row.innerHTML = `<span class="bv-child-dot" style="background:${statusColor(kid.status)}"></span><span class="bv-child-name">${escapeHtml(kid.title)}</span>`;
+		row.onclick = () => void openBot(kid.id);
+		strip.appendChild(row);
+	}
+}
+
 /** Accessible name and tooltip carry the count; the badge shows it visually. */
 function setInboxLabel(button: HTMLElement, pending: number): void {
 	const label = pending > 0 ? `Needs you (${pending})` : 'Needs you';
@@ -524,6 +546,10 @@ function buildView(): void {
 	actions.append(modeWrap, resumeBtn, inbox, moreBtn);
 	head.append(titleWrap, actions);
 
+	const children = el('div', 'bv-children');
+	children.id = 'bv-children';
+	children.hidden = true;
+
 	const messages = el('div', 'bots-messages');
 	messages.id = 'bots-messages';
 	const jump = el('button', 'bv-jump');
@@ -680,7 +706,7 @@ function buildView(): void {
 
 	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar);
 
-	view.append(head, messages, jump, composerWrap, modeMenu, moreMenu);
+	view.append(head, children, messages, jump, composerWrap, modeMenu, moreMenu);
 	document.querySelector('.main-area')?.appendChild(view);
 
 	document.getElementById('bots-modal') || buildModal();
