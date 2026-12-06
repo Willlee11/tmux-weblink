@@ -2,6 +2,7 @@ import { initTerminal, type TerminalInitConfig, type TerminalInstance } from './
 import { initBots, openNewBotForPath } from './bots-client.js';
 import { icon } from '../lib/icons.js';
 import { toggleOverlayMenu } from './menu.js';
+import { clearLastView, readLastView, saveLastView } from './last-view.js';
 
 declare global {
 	interface Window {
@@ -123,6 +124,10 @@ function setMode(mode: 'sessions' | 'files') {
 // ── Sessions mode ──
 
 let lastSidebarPayload = '';
+let lastSidebarData: {
+	recent?: { name: string }[];
+	agents?: { agentId: string; sessions?: { name: string }[] }[];
+} | null = null;
 
 async function renderSessionList() {
 	// While the Files tab is active the sidebar shows the file tree; the 10s
@@ -352,6 +357,7 @@ function makeLocalSessionItem(s: { name: string; attached?: boolean }) {
 function renderSidebarPayload(data: { recent?: { name: string; attached?: boolean }[]; agents?: { agentId: string; agentName: string; online: boolean; sessions: { name: string; attached?: boolean; path?: string }[] }[]; home?: string; tombstones?: { name: string; path?: string; agentId?: string; agentOnline?: boolean }[] }) {
 	sidebarContent.innerHTML = '<button class="new-session-sidebar-btn" id="ns-btn">+ New Session</button>';
 
+	lastSidebarData = data;
 	const sessions = data.recent || [];
 	for (const session of sessions as { name?: string; path?: string }[]) {
 		if (session?.name && session?.path) sessionPaths.set(session.name, session.path);
@@ -453,6 +459,7 @@ function escHtml(s: string): string {
 		}
 		currentSession = name;
 		currentAgentId = agentId || null;
+		saveLastView({ kind: 'session', name, ...(agentId ? { agentId } : {}) });
 		(window as any).__tmuxWebScopeAgent = currentAgentId;
 		// Expose the current session to the shared new-session modal so the
 		// directory tree can expand straight to this session's working dir.
@@ -1933,3 +1940,35 @@ setInterval(() => {
 }, 10_000);
 
 initBots();
+
+/**
+ * Reopen whatever the user was looking at before the app was backgrounded or
+ * killed (PWA cold start always begins at "/"). The record is validated against
+ * the current data so a deleted session or bot just leaves the list.
+ */
+async function restoreLastView(): Promise<void> {
+	const saved = readLastView();
+	if (!saved) return;
+	try {
+		if (saved.kind === 'session') {
+			await renderSessionList();
+			const data = lastSidebarData;
+			if (!data) return;
+			const local = (data.recent || []).some((entry) => entry.name === saved.name);
+			const remote = (data.agents || []).some((agent) =>
+				agent.agentId === saved.agentId && (agent.sessions || []).some((entry) => entry.name === saved.name),
+			);
+			if (local || remote) void openSession(saved.name, saved.agentId);
+			else clearLastView();
+			return;
+		}
+		await (window as any).__botsReady;
+		const bots = ((window as any).__botsSnapshot || []) as { id: string }[];
+		if (bots.some((bot) => bot.id === saved.id)) (window as any).__openBot?.(saved.id);
+		else clearLastView();
+	} catch {
+		/* restoration is best effort */
+	}
+}
+
+void restoreLastView();

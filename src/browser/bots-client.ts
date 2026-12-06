@@ -77,6 +77,7 @@ type Item =
 import { icon, type IconName } from '../lib/icons.js';
 import { createMarkdownRenderer } from './markdown.js';
 import { formatDuration } from './format.js';
+import { clearLastView, saveLastView } from './last-view.js';
 
 /** Assistant and user messages are markdown; tool output stays preformatted. */
 const renderMarkdown = createMarkdownRenderer(document);
@@ -995,6 +996,7 @@ function closeBot(): void {
 
 async function openBot(id: string): Promise<void> {
 	state.activeId = id;
+	saveLastView({ kind: 'bot', id });
 	renderedItems = [];
 	stickToBottom = true;
 	// A queue cached from a previous runtime must not survive reopening the chat;
@@ -1037,6 +1039,11 @@ async function openBot(id: string): Promise<void> {
 	}
 	openBotsSocket(id);
 	await refresh(true);
+	if (!activeBot()) {
+		// The remembered bot was deleted while the app was closed.
+		clearLastView();
+		closeBot();
+	}
 }
 
 /** Subscribe to a bot's event stream (also used to replace a dead socket). */
@@ -2135,7 +2142,8 @@ export function initBots(): void {
 			closeBot();
 		}
 	});
-	void refresh(true);
+	(window as any).__botsReady = refresh(true);
+	void (window as any).__botsReady;
 	// The model list carries each model's context window; load it in the background
 	// so the telemetry strip can size "ctx 655k / 1M" on first paint.
 	void ensureCatalog()
