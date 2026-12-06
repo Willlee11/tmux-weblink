@@ -78,6 +78,23 @@ describe('BotManager.input', () => {
 		expect(calls[0]).toMatchObject({ streamingBehavior: 'followUp' });
 	});
 
+	it('drops the queue banner when the run settles', () => {
+		const inst = makeInstance('running');
+		manager.store.saveInstance(inst);
+		const events: { type: string; steering?: string[]; followUp?: string[] }[] = [];
+		manager.onEvent((event) => events.push(event as never));
+		const internals = manager as unknown as { handleEvent: (id: string, event: Record<string, unknown>) => void };
+
+		internals.handleEvent(inst.id, { type: 'agent_start' });
+		internals.handleEvent(inst.id, { type: 'queue_update', steering: ['do this instead'], followUp: [] });
+		expect(events.at(-1)).toMatchObject({ type: 'queue', steering: ['do this instead'] });
+
+		// The run finished: whichever messages were queued are gone.
+		internals.handleEvent(inst.id, { type: 'agent_settled' });
+		const queues = events.filter((event) => event.type === 'queue');
+		expect(queues.at(-1)).toMatchObject({ steering: [], followUp: [] });
+	});
+
 	it('announces why a bot was paused by a hub restart', () => {
 		// A running bot at startup means the previous hub died mid-run.
 		const inst = makeInstance('running');

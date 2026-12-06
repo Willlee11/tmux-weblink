@@ -78,6 +78,7 @@ const state = {
 	/** Pi's pending steering / follow-up queue, per bot. */
 	queues: new Map<string, { steering: string[]; followUp: string[] }>(),
 	ws: null as WebSocket | null,
+	lastSocketAt: 0,
 	pollTimer: 0,
 	renderQueued: false,
 };
@@ -868,6 +869,8 @@ async function openBot(id: string): Promise<void> {
 	state.activeId = id;
 	renderedItems = [];
 	stickToBottom = true;
+	// A queue cached from a previous runtime must not survive reopening the chat.
+	state.queues.delete(id);
 	attachments.length = 0;
 	renderAttachments();
 	refreshQueue();
@@ -901,6 +904,12 @@ async function openBot(id: string): Promise<void> {
 	if (opened && opened.status === 'stale') {
 		void api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true)).catch(() => {});
 	}
+	openBotsSocket(id);
+	await refresh(true);
+}
+
+/** Subscribe to a bot's event stream (also used to replace a dead socket). */
+function openBotsSocket(id: string): void {
 	try {
 		state.ws?.close();
 	} catch {
@@ -909,7 +918,9 @@ async function openBot(id: string): Promise<void> {
 	const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
 	const ws = new WebSocket(`${proto}//${location.host}/ws/bots/${encodeURIComponent(id)}?token=${encodeURIComponent(token())}`);
 	state.ws = ws;
+	state.lastSocketAt = Date.now();
 	ws.onmessage = (event) => {
+		state.lastSocketAt = Date.now();
 		try {
 			handleEvent(JSON.parse(String(event.data)));
 		} catch {
@@ -919,12 +930,51 @@ async function openBot(id: string): Promise<void> {
 	ws.onclose = () => {
 		if (state.activeId === id) {
 			setTimeout(() => {
-				if (state.activeId === id) void refresh(true);
+				if (state.activeId === id) recoverBotsSocket();
 			}, 1500);
 		}
 	};
-	await refresh(true);
 }
+
+let socketHiddenAt = 0;
+
+/**
+ * Come back from the background with a live stream.
+ *
+ * A phone that is backgrounded suspends JS and, usually, the WebSocket — often in
+ * a half-open state where `readyState` still says OPEN but nothing arrives. The
+ * result was: messages sent after resuming never showed up until the app was
+ * killed and reopened. On resume (or when the socket is not open) we open a fresh
+ * socket, and the server replays the transcript, so nothing is lost.
+ */
+function recoverBotsSocket(): void {
+	const id = state.activeId;
+	if (!id) return;
+	const hiddenFor = socketHiddenAt ? Date.now() - socketHiddenAt : 0;
+	socketHiddenAt = 0;
+	const ws = state.ws;
+	const stale = !ws || ws.readyState !== WebSocket.OPEN || hiddenFor > 10_000 || Date.now() - state.lastSocketAt > 60_000;
+	if (stale) openBotsSocket(id);
+	void refresh(true);
+}
+
+document.addEventListener('visibilitychange', () => {
+	if (document.hidden) {
+		socketHiddenAt = Date.now();
+		return;
+	}
+	recoverBotsSocket();
+});
+window.addEventListener('pageshow', (event) => {
+	if ((event as PageTransitionEvent).persisted) recoverBotsSocket();
+});
+window.addEventListener('online', () => recoverBotsSocket());
+// Backstop for sockets that died without an onclose event.
+window.setInterval(() => {
+	if (document.hidden || !state.activeId) return;
+	const ws = state.ws;
+	if (!ws || ws.readyState !== WebSocket.OPEN) recoverBotsSocket();
+}, 20_000);
 
 function activeBot(): Bot | null {
 	return state.bots.find((b) => b.id === state.activeId) || null;
@@ -1280,7 +1330,12 @@ function handleEvent(event: Record<string, unknown>): void {
 		pushItem({ kind: 'user', text: String(event.text || '') });
 	} else if (type === 'status') {
 		const bot = activeBot();
-		if (bot) bot.status = String(event.status || bot.status);
+		const next = String(event.status || '');
+		if (bot) bot.status = next || bot.status;
+		if (['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
+			state.queues.delete(botId);
+			refreshQueue();
+		}
 		updateHeader();
 		void refreshBotsOnly();
 	} else if (type === 'message') {

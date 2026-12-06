@@ -62,6 +62,8 @@ export class BotManager {
 	private recent = new Map<string, BotEvent[]>();
 	/** Bots whose agent run is in flight; a prompt then has to steer or follow up. */
 	private streaming = new Set<string>();
+	/** Pi's pending queues, so a client that reconnects gets the current state. */
+	private queues = new Map<string, { steering: string[]; followUp: string[] }>();
 
 	constructor(port: number) {
 		this.token = this.store.token;
@@ -232,6 +234,7 @@ export class BotManager {
 			onExit: () => {
 				this.runtimes.delete(inst.id);
 				this.streaming.delete(inst.id);
+				this.clearQueueState(inst.id);
 				const current = this.store.getInstance(inst.id);
 				if (current && !TERMINAL_STATUSES.includes(current.status)) {
 					this.setStatus(inst.id, 'failed', 'pi exited unexpectedly');
@@ -240,6 +243,7 @@ export class BotManager {
 			},
 		});
 		this.runtimes.set(inst.id, rpc);
+		this.queues.delete(inst.id);
 		inst.status = 'starting';
 		inst.pid = undefined;
 		this.store.saveInstance(inst);
@@ -260,6 +264,8 @@ export class BotManager {
 				break;
 			case 'agent_settled':
 				this.streaming.delete(botId);
+				// The run is over, so anything still listed as queued was dropped.
+				this.clearQueueState(botId);
 				this.setStatus(botId, raw.aborted === true ? 'cancelled' : 'completed');
 				break;
 			case 'message_start':
@@ -334,10 +340,10 @@ export class BotManager {
 				});
 				break;
 			case 'queue_update':
+				this.queues.set(botId, { steering: queueTexts(raw.steering), followUp: queueTexts(raw.followUp) });
 				this.emit(botId, {
 					type: 'queue',
-					steering: queueTexts(raw.steering),
-					followUp: queueTexts(raw.followUp),
+					...this.queues.get(botId)!,
 					at,
 				});
 				break;
@@ -552,6 +558,7 @@ export class BotManager {
 			this.streaming.delete(id);
 		}
 		this.runtimes.clear();
+		this.queues.clear();
 	}
 
 	stop(id: string, cascade = true): void {
@@ -565,6 +572,7 @@ export class BotManager {
 		}
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
+		this.clearQueueState(id);
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
 		this.pump();
 	}
@@ -651,7 +659,49 @@ export class BotManager {
 		const inst = this.store.getInstance(id);
 		ws.send(JSON.stringify({ type: 'snapshot', bot: inst, approvals: this.listApprovals().filter((a) => a.botId === id) }));
 		for (const event of this.store.readEvents(id, 400)) ws.send(JSON.stringify(event));
+		// Sent last: the stored log may end with a queue that the runtime already
+		// drained (or that died with a previous hub), and replaying it would leave a
+		// permanent "queued" banner.
+		const queue = this.queues.get(id) ?? { steering: [], followUp: [] };
+		ws.send(JSON.stringify({ type: 'queue', steering: queue.steering, followUp: queue.followUp, at: new Date().toISOString() }));
 		ws.on('close', () => this.sockets.get(id)?.delete(ws));
+		// Phones drop off the network without a close frame; ping and reap, so the
+		// client's reconnect always gets a clean stream instead of a half-open one.
+		const alive = { value: true };
+		ws.on('pong', () => {
+			alive.value = true;
+		});
+		const heartbeat = setInterval(() => {
+			if (ws.readyState !== 1) return;
+			if (!alive.value) {
+				try {
+					ws.terminate();
+				} catch {
+					/* already gone */
+				}
+				clearInterval(heartbeat);
+				return;
+			}
+			alive.value = false;
+			try {
+				ws.ping();
+			} catch {
+				/* ignore */
+			}
+		}, 30_000);
+		heartbeat.unref?.();
+		ws.on('close', () => clearInterval(heartbeat));
+	}
+
+	/** Emit an empty queue unless it already is empty, so the banner disappears. */
+	private clearQueueState(id: string): void {
+		const current = this.queues.get(id);
+		if (!current || (current.steering.length === 0 && current.followUp.length === 0)) {
+			this.queues.delete(id);
+			return;
+		}
+		this.queues.set(id, { steering: [], followUp: [] });
+		this.emit(id, { type: 'queue', steering: [], followUp: [], at: new Date().toISOString() });
 	}
 
 	private broadcast(id: string, event: BotEvent): void {
