@@ -192,18 +192,20 @@ function applyBotsViewport(): void {
 	if (!view) return;
 	const vv = window.visualViewport;
 	const narrow = window.matchMedia('(max-width: 640px)').matches;
-	// The sidebar is an overlay drawer on a phone; while it is open it must stay
-	// tappable, so the chat is only pinned over the layout when it is closed.
-	const sidebarExpanded = document.querySelector('.sidebar')?.classList.contains('open') === true;
-	if (state.activeId && vv && narrow && !sidebarExpanded) {
+	// Always pinned on a phone: the sidebar is an overlay drawer (z-index above this
+	// view), so nothing about the shell layout can leave the chat short.
+	if (state.activeId && vv && narrow) {
 		// Start below the fixed app header, otherwise it covers the bot toolbar.
 		const header = document.querySelector('.fixed-header') as HTMLElement | null;
 		const headerH = header ? Math.round(header.getBoundingClientRect().height) : 0;
 		// iOS does not always report the keyboard closing, and a stale visualViewport
 		// height left a band of empty space under the composer. Only trust the
-		// viewport maths while the soft keyboard is actually up; otherwise anchor the
-		// view to the bottom edge so it always fills the screen.
-		const keyboardOpen = vv.height < window.innerHeight - 120;
+		// viewport maths while a text field has focus (a keyboard is then really up);
+		// otherwise anchor to the bottom edge so the view always fills the screen.
+		const active = document.activeElement;
+		const editing =
+			active instanceof HTMLElement && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT');
+		const keyboardOpen = editing && vv.height < window.innerHeight - 120;
 		const top = Math.round(vv.offsetTop) + headerH;
 		const left = Math.round(vv.offsetLeft);
 		const width = Math.round(vv.width);
@@ -2131,6 +2133,14 @@ export function initBots(): void {
 		}
 	});
 	void refresh(true);
+	// The model list carries each model's context window; load it in the background
+	// so the telemetry strip can size "ctx 655k / 1M" on first paint.
+	void ensureCatalog()
+		.then(() => {
+			updateHeader();
+			renderTelemetry();
+		})
+		.catch(() => {});
 	state.pollTimer = window.setInterval(() => {
 		if (!document.hidden) void refresh();
 	}, 6000);
