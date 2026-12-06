@@ -946,6 +946,14 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-child:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-child-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+  .bv-child.needs { border-color: color-mix(in srgb, #e0a23c 55%, var(--panel-border)); }
+  .bv-children-needs {
+    padding: 2px 9px; border-radius: 999px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, #e0a23c 55%, transparent);
+    background: color-mix(in srgb, #e0a23c 12%, transparent);
+    color: #e0a23c; font: inherit; font-size: 11px; touch-action: manipulation;
+  }
+  .bv-children-needs:hover { background: color-mix(in srgb, #e0a23c 20%, transparent); }
   @media (pointer: coarse) { .bv-child { min-height: 32px; } }
 
   .bots-messages {
@@ -1315,6 +1323,14 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-child:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-child-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
+  .bv-child.needs { border-color: color-mix(in srgb, #e0a23c 55%, var(--panel-border)); }
+  .bv-children-needs {
+    padding: 2px 9px; border-radius: 999px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, #e0a23c 55%, transparent);
+    background: color-mix(in srgb, #e0a23c 12%, transparent);
+    color: #e0a23c; font: inherit; font-size: 11px; touch-action: manipulation;
+  }
+  .bv-children-needs:hover { background: color-mix(in srgb, #e0a23c 20%, transparent); }
   @media (pointer: coarse) { .bv-child { min-height: 32px; } }
 
   .bots-messages { padding: 10px; }

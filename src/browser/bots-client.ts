@@ -46,6 +46,7 @@ type Bot = {
 
 type Approval = {
 	id: string;
+	reason?: string;
 	botId: string;
 	botTitle: string;
 	method: string;
@@ -275,6 +276,7 @@ function renderSidebar(): void {
 	}
 	const inboxButton = document.getElementById('bv-inbox');
 	if (inboxButton) setInboxLabel(inboxButton, pending);
+	renderChildren();
 	(window as any).__botsSnapshot = state.bots;
 	(window as any).__refreshSidebar?.();
 }
@@ -346,12 +348,25 @@ function renderChildren(): void {
 	strip.hidden = kids.length === 0;
 	if (kids.length === 0) return;
 	const running = kids.filter((bot) => ['running', 'starting', 'waiting_input', 'waiting_approval', 'queued'].includes(bot.status)).length;
+	const needsByBot = new Map<string, number>();
+	for (const approval of state.approvals) needsByBot.set(approval.botId, (needsByBot.get(approval.botId) ?? 0) + 1);
+	const needs = kids.reduce((sum, kid) => sum + (needsByBot.get(kid.id) ?? 0), 0);
 	const label = el('span', 'bv-children-label', running > 0 ? `Sub-bots · ${running} active / ${kids.length}` : `Sub-bots · ${kids.length}`);
 	strip.appendChild(label);
+	if (needs > 0) {
+		// A child blocked on approval must be reachable without hunting the inbox.
+		const needsButton = el('button', 'bv-children-needs', `${needs} needs you`);
+		needsButton.type = 'button';
+		needsButton.onclick = () => void openInbox();
+		strip.appendChild(needsButton);
+	}
 	for (const kid of kids) {
 		const row = el('button', 'bv-child');
 		row.type = 'button';
 		row.title = `${kid.title} · ${kid.status} · depth ${kid.depth}`;
+		const kidNeeds = needsByBot.get(kid.id) ?? 0;
+		row.className = `bv-child${kidNeeds > 0 ? ' needs' : ''}`;
+		row.title = `${kid.title} · ${kid.status}${kidNeeds > 0 ? ` · ${kidNeeds} waiting for approval` : ''}`;
 		row.innerHTML = `<span class="bv-child-dot" style="background:${statusColor(kid.status)}"></span><span class="bv-child-name">${escapeHtml(kid.title)}</span>`;
 		row.onclick = () => void openBot(kid.id);
 		strip.appendChild(row);
@@ -1534,8 +1549,19 @@ function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement 
 		detail.textContent = approval.message;
 		card.appendChild(detail);
 	}
-	if (item.decided) {
-		card.appendChild(el('div', 'bv-approval-decided', item.decided === 'allowed' ? 'Allowed' : 'Denied'));
+	if (item.approval.state !== 'pending' || item.decided) {
+		const state = item.approval.state;
+		const label =
+			state === 'allowed'
+				? 'Allowed'
+				: state === 'denied'
+					? 'Denied'
+					: state === 'cancelled'
+						? (item.approval.reason || 'Expired — the run ended before this was answered')
+						: item.decided === 'allowed'
+							? 'Allowed'
+							: 'Denied';
+		card.appendChild(el('div', 'bv-approval-decided', label));
 		return card;
 	}
 	const reason = el('input', 'bv-reason');

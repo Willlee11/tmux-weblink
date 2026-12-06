@@ -35,6 +35,12 @@ export type TemplateManifest = {
 	tools?: { allow?: string[]; deny?: string[] };
 	model?: { provider?: string; id?: string; thinking?: string };
 	permissions?: { runtimeMode?: RuntimeMode };
+	/**
+	 * Default runtime mode for bots this template spawns (super bots). Lets a
+	 * orchestrator hand its children full access without a per-child prompt; a child
+	 * template that sets `permissions.runtimeMode` still wins.
+	 */
+	childRuntimeMode?: RuntimeMode;
 	projectResources?: ProjectResources;
 	/** When true the bot gets orchestration tools and may create child bots. */
 	orchestrator?: boolean;

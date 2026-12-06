@@ -250,7 +250,15 @@ export class BotManager {
 			isolation,
 			parentBotId: parent?.id,
 			depth: parent ? parent.depth + 1 : 0,
-			runtimeMode: normaliseMode(input.runtimeMode || template.manifest.permissions?.runtimeMode),
+			// Explicit request > the parent's rule for its children (`childRuntimeMode`,
+			// e.g. full access so a super bot's workers never prompt) > the child
+			// template's own mode. A worker template describes the role; the orchestrator
+			// template decides how much freedom its workers get.
+			runtimeMode: normaliseMode(
+				input.runtimeMode ||
+					(parent ? this.getTemplate(parent.templateId)?.manifest.childRuntimeMode : undefined) ||
+					template.manifest.permissions?.runtimeMode,
+			),
 			projectResources: template.manifest.projectResources || 'ignore',
 			status: 'queued',
 			sessionFile: path.join(this.store.sessionsDir(id), `${id}.jsonl`),
@@ -320,6 +328,8 @@ export class BotManager {
 			},
 		});
 		this.runtimes.set(inst.id, rpc);
+		// A fresh runtime cannot answer requests from the previous one.
+		this.expireApprovals(inst.id, 'The bot restarted; this request belongs to the previous run.');
 		this.queues.delete(inst.id);
 		this.telemetry.delete(inst.id);
 		this.tracker(inst.id).agentStart();
@@ -589,9 +599,26 @@ export class BotManager {
 		this.emit(botId, { type: 'notice', level: 'info', text: `Approval mode: ${mode}`, at: new Date().toISOString() });
 	}
 
+	/** Close pending requests when their run ends: nobody can answer them any more. */
+	private expireApprovals(botId: string, note = 'The run ended before this was answered.'): void {
+		const map = this.approvals.get(botId);
+		if (!map) return;
+		for (const approval of map.values()) {
+			if (approval.state !== 'pending') continue;
+			approval.state = 'cancelled';
+			approval.reason = note;
+			approval.decidedAt = new Date().toISOString();
+			this.emit(botId, { type: 'approval', approval, at: approval.decidedAt });
+		}
+	}
+
 	respondApproval(botId: string, requestId: string, allow: boolean, reason?: string, by: 'human' | 'parent-bot' = 'human', always = false): Approval {
 		const approval = this.approvals.get(botId)?.get(requestId);
 		if (!approval) throw new Error('approval not found');
+		if (approval.state === 'cancelled') {
+			throw new Error('this request expired when its run ended; the bot needs to restart');
+		}
+		if (approval.state !== 'pending') throw new Error(`already ${approval.state}`);
 		const rpc = this.runtimes.get(botId);
 		if (!rpc) throw new Error('bot is not running');
 		const response: Record<string, unknown> = { type: 'extension_ui_response', id: requestId };
@@ -734,6 +761,7 @@ export class BotManager {
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
 		this.clearQueueState(id);
+		this.expireApprovals(id, 'The bot was stopped before this was answered.');
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
 		this.pump();
 	}
@@ -759,6 +787,7 @@ export class BotManager {
 		}
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
+		this.expireApprovals(id, 'The bot was deleted before this was answered.');
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);
 		this.recent.delete(id);

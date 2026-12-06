@@ -7,7 +7,8 @@ type Command = Record<string, unknown>;
 let seq = 0;
 
 function makeInstance(status: BotInstance['status']): BotInstance {
-	const id = `input-test-${++seq}`;
+	// The shared test data dir persists between runs, so ids must be unique per run.
+	const id = `input-test-${Date.now().toString(36)}-${++seq}`;
 	const now = new Date().toISOString();
 	return {
 		id,
@@ -161,5 +162,45 @@ describe('replayEvents', () => {
 		expect(replay.some((event) => event.type === 'delta')).toBe(false);
 		expect(replay.filter((event) => event.type === 'message')).toHaveLength(1);
 		expect(replay.filter((event) => event.type === 'user')).toHaveLength(1);
+	});
+});
+
+describe('child runtime mode', () => {
+	const withStubbedStart = (manager: BotManager): BotManager => {
+		// createInstance() pumps queued bots; never spawn pi from a unit test.
+		(manager as unknown as { start: () => void }).start = () => {};
+		return manager;
+	};
+
+	it('falls back to the parent template default for its children', () => {
+		const manager = withStubbedStart(new BotManager(0));
+		const parentTemplate = manager.store.saveTemplate({
+			manifest: { schema: 1, name: 'orchestrator-test', orchestrator: true, childRuntimeMode: 'full-access' },
+		});
+		const childTemplate = manager.store.saveTemplate({ manifest: { schema: 1, name: 'worker-test' } });
+		const parent = manager.createInstance({ templateId: parentTemplate.id, projectPath: '/tmp' });
+		const child = manager.createInstance({ templateId: childTemplate.id, projectPath: '/tmp', parentBotId: parent.id });
+		expect(child.runtimeMode).toBe('full-access');
+	});
+
+	it('keeps an explicit mode from the child template or the request', () => {
+		const manager = withStubbedStart(new BotManager(0));
+		const parentTemplate = manager.store.saveTemplate({
+			manifest: { schema: 1, name: 'orchestrator-test-2', orchestrator: true, childRuntimeMode: 'full-access' },
+		});
+		const strictTemplate = manager.store.saveTemplate({
+			manifest: { schema: 1, name: 'reviewer-test', permissions: { runtimeMode: 'supervised' } },
+		});
+		const parent = manager.createInstance({ templateId: parentTemplate.id, projectPath: '/tmp' });
+		const strict = manager.createInstance({ templateId: strictTemplate.id, projectPath: '/tmp', parentBotId: parent.id });
+		// The orchestrator template decides how free its workers are.
+		expect(strict.runtimeMode).toBe('full-access');
+		const forced = manager.createInstance({
+			templateId: strictTemplate.id,
+			projectPath: '/tmp',
+			parentBotId: parent.id,
+			runtimeMode: 'full-access',
+		});
+		expect(forced.runtimeMode).toBe('full-access');
 	});
 });
