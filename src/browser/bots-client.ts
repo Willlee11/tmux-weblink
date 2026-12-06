@@ -198,20 +198,34 @@ function applyBotsViewport(): void {
 		// Start below the fixed app header, otherwise it covers the bot toolbar.
 		const header = document.querySelector('.fixed-header') as HTMLElement | null;
 		const headerH = header ? Math.round(header.getBoundingClientRect().height) : 0;
+		// iOS does not always report the keyboard closing, and a stale visualViewport
+		// height left a band of empty space under the composer. Only trust the
+		// viewport maths while the soft keyboard is actually up; otherwise anchor the
+		// view to the bottom edge so it always fills the screen.
+		const keyboardOpen = vv.height < window.innerHeight - 120;
 		const top = Math.round(vv.offsetTop) + headerH;
 		const left = Math.round(vv.offsetLeft);
 		const width = Math.round(vv.width);
 		const height = Math.max(120, Math.round(vv.height) - headerH);
-		const next = `fixed|${top}|${left}|${width}|${height}`;
+		const next = keyboardOpen ? `fixed|${top}|${left}|${width}|${height}` : `anchor|${headerH}`;
 		if (next === appliedViewport) return;
 		appliedViewport = next;
 		view.style.position = 'fixed';
-		view.style.top = `${top}px`;
-		view.style.left = `${left}px`;
-		view.style.width = `${width}px`;
-		view.style.height = `${height}px`;
 		view.style.right = 'auto';
 		view.style.bottom = 'auto';
+		if (keyboardOpen) {
+			view.style.top = `${top}px`;
+			view.style.left = `${left}px`;
+			view.style.width = `${width}px`;
+			view.style.height = `${height}px`;
+		} else {
+			// Bottom-anchored: impossible to leave a gap when a measurement goes stale.
+			view.style.top = `${headerH}px`;
+			view.style.left = '0';
+			view.style.width = '100%';
+			view.style.height = 'auto';
+			view.style.bottom = '0';
+		}
 	} else {
 		if (appliedViewport === '') return;
 		appliedViewport = '';
@@ -1086,6 +1100,17 @@ window.addEventListener('pageshow', (event) => {
 	if ((event as PageTransitionEvent).persisted) recoverBotsSocket();
 });
 window.addEventListener('online', () => recoverBotsSocket());
+// iOS can miss the visualViewport event that follows a keyboard dismissal; poll
+// the geometry cheaply while the chat is open so the layout never stays stale.
+window.setInterval(() => {
+	if (!document.hidden && state.activeId) syncBotsViewport();
+}, 800);
+document.addEventListener('visibilitychange', () => {
+	if (!document.hidden) syncBotsViewport();
+});
+window.addEventListener('pageshow', () => syncBotsViewport());
+window.addEventListener('focusin', () => syncBotsViewport());
+
 // Backstop for sockets that died without an onclose event.
 window.setInterval(() => {
 	if (document.hidden || !state.activeId) return;
@@ -1491,7 +1516,11 @@ function handleEvent(event: Record<string, unknown>): void {
 	} else if (type === 'telemetry') {
 		const current = state.telemetry.get(botId) ?? {};
 		if ('live' in event) current.live = event.live as { tps: number | null; stale: boolean } | null;
-		if (event.turn) current.turn = event.turn as NonNullable<typeof current.turn>;
+		if (event.turn) {
+			// A finished turn replaces the live rate with its average.
+			current.live = null;
+			current.turn = event.turn as NonNullable<typeof current.turn>;
+		}
 		if (typeof event.contextUsed === 'number' && event.contextUsed > 0) current.contextUsed = event.contextUsed;
 		state.telemetry.set(botId, current);
 		renderTelemetry();

@@ -1261,8 +1261,10 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-tool > summary { min-height: 44px; padding: 6px 10px; }
     .bv-approval { padding: 12px; }
     .bv-approval-actions .btn { min-height: 44px; }
-    /* Keep the field clear of the home-indicator gesture bar. */
-    .bots-composer { padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px)) 10px; gap: 6px; }
+    /* Keep the field and the strip under it clear of the home-indicator bar: the
+       inset lives on the wrapper so it applies whether the strip is shown or not. */
+    .bots-composer-wrap { padding-bottom: env(safe-area-inset-bottom, 0px); }
+    .bots-composer { padding: 8px 10px; gap: 6px; }
     .bv-attach-btn { width: 44px; min-height: 44px; }
     .bv-attach-chip img { width: 64px; height: 64px; }
     .bv-suggest-item { padding: 12px 10px; }
