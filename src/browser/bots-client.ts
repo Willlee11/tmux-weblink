@@ -1014,7 +1014,7 @@ function updateHeader(): void {
 		item.setAttribute('aria-checked', active ? 'true' : 'false');
 	}
 	const resumeButton = document.getElementById('bv-resume') as HTMLButtonElement | null;
-	if (resumeButton) resumeButton.hidden = !['stale', 'completed', 'failed', 'cancelled'].includes(bot.status);
+	if (resumeButton) resumeButton.hidden = !['stale', 'failed', 'cancelled'].includes(bot.status);
 	const allowAll = document.getElementById('bv-allow-all') as HTMLButtonElement | null;
 	const pending = state.approvals.filter((a) => a.botId === bot.id).length;
 	if (allowAll) {
@@ -1029,6 +1029,7 @@ function updateHeader(): void {
 const STATUS_SHORT: Record<string, string> = {
 	queued: 'queued',
 	starting: 'starting',
+	idle: 'ready',
 	running: 'running',
 	waiting_input: 'waiting',
 	waiting_approval: 'approval',

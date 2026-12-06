@@ -249,6 +249,16 @@ export class BotManager {
 		this.store.saveInstance(inst);
 		this.emit(inst.id, { type: 'status', status: 'starting', at: new Date().toISOString() });
 		rpc.start();
+		// Pi only reports `agent_start` once a prompt arrives, so a resumed process
+		// that nobody has messaged yet would sit at "starting" forever. Once it
+		// survives the first seconds, call it ready for input.
+		const readyTimer = setTimeout(() => {
+			const current = this.store.getInstance(inst.id);
+			if (!current || current.status !== 'starting' || this.streaming.has(inst.id)) return;
+			if (!this.runtimes.has(inst.id)) return;
+			this.setStatus(inst.id, 'idle');
+		}, 5000);
+		readyTimer.unref?.();
 	}
 
 	// ── events ──────────────────────────────────────────────────────────────

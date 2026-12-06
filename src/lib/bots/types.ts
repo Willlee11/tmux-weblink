@@ -5,6 +5,8 @@ export type ProjectResources = 'ignore' | 'inherit';
 export type BotStatus =
 	| 'queued'
 	| 'starting'
+	/** Process is up but no run is active: ready for the next message. */
+	| 'idle'
 	| 'running'
 	| 'waiting_input'
 	| 'waiting_approval'
