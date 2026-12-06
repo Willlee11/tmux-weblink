@@ -54,7 +54,18 @@ type Approval = {
 	state: string;
 };
 
-type ToolItem = { kind: 'tool'; callId: string; name: string; args?: unknown; output?: string; isError?: boolean; durationMs?: number; phase: string };
+type ToolItem = {
+	kind: 'tool';
+	callId: string;
+	name: string;
+	args?: unknown;
+	output?: string;
+	isError?: boolean;
+	durationMs?: number;
+	phase: string;
+	/** Epoch ms of the first `start` event; drives the live timer. */
+	startedAt?: number;
+};
 type Item =
 	| { kind: 'user'; text: string }
 	| { kind: 'assistant'; text: string; thinking: string }
@@ -64,6 +75,7 @@ type Item =
 
 import { icon, type IconName } from '../lib/icons.js';
 import { createMarkdownRenderer } from './markdown.js';
+import { formatDuration } from './format.js';
 
 /** Assistant and user messages are markdown; tool output stays preformatted. */
 const renderMarkdown = createMarkdownRenderer(document);
@@ -1175,6 +1187,33 @@ function patchAssistant(node: HTMLElement, item: Extract<Item, { kind: 'assistan
 	if (text) text.replaceChildren(renderMarkdown(item.text));
 }
 
+/** Repaints the elapsed label of running tool cards without re-rendering them. */
+let toolTimer = 0;
+
+function updateToolTimers(): void {
+	const now = Date.now();
+	let any = false;
+	for (const node of document.querySelectorAll<HTMLElement>('.bv-tool[data-running="1"]')) {
+		any = true;
+		const started = Number(node.dataset.startedAt || 0);
+		const meta = node.querySelector('.bv-tool-meta');
+		if (!meta || !started) continue;
+		const text = formatDuration(now - started);
+		if (meta.textContent !== text) meta.textContent = text;
+	}
+	if (!any && toolTimer) {
+		window.clearInterval(toolTimer);
+		toolTimer = 0;
+	}
+}
+
+function ensureToolTimer(): void {
+	if (toolTimer) return;
+	if (document.querySelector('.bv-tool[data-running="1"]')) {
+		toolTimer = window.setInterval(updateToolTimers, 250);
+	}
+}
+
 function renderTranscript(): void {
 	const box = document.getElementById('bots-messages');
 	if (!box || !state.activeId) return;
@@ -1218,6 +1257,7 @@ function renderTranscript(): void {
 	}
 	syncEarlierButton(box, hidden);
 	if (follow) box.scrollTop = box.scrollHeight;
+	ensureToolTimer();
 }
 
 /** One button at the top of the transcript that unfolds older messages. */
@@ -1246,15 +1286,40 @@ function syncEarlierButton(box: HTMLElement, hidden: number): void {
 	box.prepend(button);
 }
 
+/** A run the hub is actually driving; a tool left open by a dead runtime is frozen. */
+function botIsLive(): boolean {
+	const bot = activeBot();
+	return Boolean(bot && ['running', 'starting', 'waiting_input', 'waiting_approval'].includes(bot.status));
+}
+
 function renderTool(item: ToolItem): HTMLElement {
+	const running = item.phase !== 'end';
+	// Only a live run gets a ticking counter; a replayed transcript from a paused
+	// bot shows the elapsed time frozen instead of counting up forever.
+	const ticking = running && botIsLive();
 	const card = el('details', 'bv-tool');
-	card.open = item.phase !== 'end' || Boolean(item.isError);
+	card.open = running || Boolean(item.isError);
 	const summary = el('summary');
+	if (ticking) {
+		// A live counter is repainted by the timer below, not by a re-render.
+		const startedAt = item.startedAt ?? Date.now();
+		card.dataset.running = '1';
+		card.dataset.startedAt = String(startedAt);
+		const spinner = el('span', 'bv-tool-spinner');
+		spinner.innerHTML = icon('spinner', 'width="12" height="12"');
+		summary.appendChild(spinner);
+	}
 	const name = el('span', 'bv-tool-name', item.name);
 	summary.appendChild(name);
-	if (item.phase !== 'end') summary.appendChild(el('span', 'bv-tool-phase', item.phase));
+	if (running) summary.appendChild(el('span', 'bv-tool-phase', item.phase));
 	if (item.isError) summary.appendChild(el('span', 'bv-tool-error', 'error'));
-	if (typeof item.durationMs === 'number') summary.appendChild(el('span', 'bv-tool-meta', `${Math.round(item.durationMs)}ms`));
+	const elapsed =
+		typeof item.durationMs === 'number'
+			? item.durationMs
+			: typeof item.startedAt === 'number'
+				? Date.now() - item.startedAt
+				: null;
+	if (elapsed !== null) summary.appendChild(el('span', 'bv-tool-meta', formatDuration(elapsed)));
 	card.appendChild(summary);
 	if (item.args !== undefined) {
 		const pre = el('pre', 'bv-pre');
@@ -1388,8 +1453,10 @@ function handleEvent(event: Record<string, unknown>): void {
 		const callId = String(event.callId || '');
 		const existing = items.find((item): item is ToolItem => item.kind === 'tool' && item.callId === callId);
 		const phase = String(event.phase || 'start');
+		const startedAt = typeof event.at === 'string' ? Date.parse(event.at) : Date.now();
 		if (existing) {
 			existing.phase = phase;
+			if (phase === 'start' && Number.isFinite(startedAt)) existing.startedAt = startedAt;
 			if (phase === 'update' && event.output) existing.output = String(event.output);
 			if (phase === 'end') {
 				if (event.output) existing.output = String(event.output);
@@ -1400,6 +1467,7 @@ function handleEvent(event: Record<string, unknown>): void {
 			items.push({
 				kind: 'tool',
 				callId,
+				startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
 				name: String(event.name || 'tool'),
 				args: event.args,
 				output: event.output ? String(event.output) : undefined,

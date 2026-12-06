@@ -1022,7 +1022,17 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tool-name { color: var(--panel-accent); }
   .bv-tool-phase { color: var(--panel-muted); font-size: 10px; }
   .bv-tool-error { color: var(--panel-danger, #e5534b); font-size: 10px; }
-  .bv-tool-meta { margin-left: auto; color: var(--panel-muted); font-size: 10px; }
+  .bv-tool-meta {
+    margin-left: auto; color: var(--panel-muted); font-size: 10px;
+    font-variant-numeric: tabular-nums; /* the live counter must not jitter */
+  }
+  .bv-tool[data-running="1"] .bv-tool-meta { color: var(--panel-accent); }
+  .bv-tool-spinner { display: inline-flex; color: var(--panel-accent); }
+  .bv-tool-spinner svg { display: block; }
+  @media (prefers-reduced-motion: no-preference) {
+    .bv-tool[data-running="1"] .bv-tool-spinner svg { animation: bv-spin 1s linear infinite; }
+  }
+  @keyframes bv-spin { to { transform: rotate(360deg); } }
   .bv-pre { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; border-top: 1px solid var(--panel-border); color: var(--panel-muted); }
   .bv-output { color: var(--page-fg); }
 
