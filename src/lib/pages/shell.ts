@@ -1037,9 +1037,11 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tool-spinner { display: inline-flex; color: var(--panel-accent); }
   .bv-tool-spinner svg { display: block; }
   @media (prefers-reduced-motion: no-preference) {
-    .bv-tool[data-running="1"] .bv-tool-spinner svg { animation: bv-spin 1s linear infinite; }
+    /* The glyph's arrowhead sits clockwise-behind its tail, so a clockwise spin
+       reads as the tail chasing the head backwards; run it the other way. */
+    .bv-tool[data-running="1"] .bv-tool-spinner svg { animation: bv-spin-ccw 1s linear infinite; }
   }
-  @keyframes bv-spin { to { transform: rotate(360deg); } }
+  @keyframes bv-spin-ccw { to { transform: rotate(-360deg); } }
   .bv-pre { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; border-top: 1px solid var(--panel-border); color: var(--panel-muted); }
   .bv-output { color: var(--page-fg); }
 
