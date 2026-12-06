@@ -240,9 +240,35 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-bot-plus svg { width: 11px; height: 11px; }
 
   /* Bots merged into session groups */
-  .session-item.bot-item .bot-icon { width: 15px; height: 15px; flex-shrink: 0; fill: var(--panel-accent); opacity: 0.85; }
-  .session-item.bot-item { border-left: 2px solid color-mix(in srgb, var(--panel-accent) 45%, transparent); }
-  .session-item.bot-item .bot-status-dot { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+  .session-item.bot-item { border-left: 2px solid color-mix(in srgb, var(--bot-status, var(--panel-accent)) 45%, transparent); }
+  /* The bot glyph carries the run state (colour set per row in shell-client). */
+  .session-item.bot-item .bot-icon {
+    width: 17px; height: 17px; flex-shrink: 0;
+    fill: var(--bot-status, var(--panel-accent));
+    transition: fill 0.2s;
+  }
+  /* A live or blocked bot also tints its row, so the state reads at a glance
+     rather than from a 17px glyph alone. */
+  .session-item.bot-item[data-status="running"],
+  .session-item.bot-item[data-status="waiting_approval"],
+  .session-item.bot-item[data-status="waiting_input"],
+  .session-item.bot-item[data-status="failed"] {
+    background: color-mix(in srgb, var(--bot-status) 9%, transparent);
+  }
+  .session-item.bot-item[data-status="running"]:hover,
+  .session-item.bot-item[data-status="waiting_approval"]:hover,
+  .session-item.bot-item[data-status="waiting_input"]:hover,
+  .session-item.bot-item[data-status="failed"]:hover {
+    background: color-mix(in srgb, var(--bot-status) 15%, transparent);
+  }
+  /* Waiting on you: breathe, so a running conversation is noticed without a badge. */
+  @media (prefers-reduced-motion: no-preference) {
+    .session-item.bot-item[data-status="waiting_approval"] .bot-icon,
+    .session-item.bot-item[data-status="waiting_input"] .bot-icon {
+      animation: bot-wait 1.8s ease-in-out infinite;
+    }
+  }
+  @keyframes bot-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
   .settings-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; cursor: pointer; }
   .settings-item-icon { display: inline-flex; color: var(--panel-muted); flex: 0 0 auto; }
   .settings-item #bots-inbox-badge { margin-left: auto; }

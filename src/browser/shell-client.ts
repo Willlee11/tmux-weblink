@@ -197,20 +197,25 @@ function sessionGroupLabel(path: string, allPaths: string[], home?: string): str
 // only the short tail, full path in the title) with plain session-name rows.
 type SidebarBot = { id: string; title: string; projectPath: string; status: string };
 
+const BOT_STATUS_COLOR: Record<string, string> = {
+	running: 'var(--panel-success)',
+	waiting_approval: '#e0a23c',
+	waiting_input: '#e0a23c',
+	queued: 'var(--panel-accent)',
+	starting: 'var(--panel-accent)',
+	failed: 'var(--panel-danger, #e5534b)',
+};
+
 function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	const row = document.createElement('div');
 	row.className = 'session-item bot-item';
 	row.setAttribute('data-bot-id', bot.id);
-	row.title = `Bot · ${bot.projectPath}`;
-	const color =
-		bot.status === 'running'
-			? 'var(--panel-success)'
-			: bot.status === 'waiting_approval' || bot.status === 'waiting_input'
-				? '#e0a23c'
-				: bot.status === 'failed'
-					? 'var(--panel-danger, #e5534b)'
-					: 'var(--panel-muted)';
-	row.innerHTML = `${icon('bot', 'class="bot-icon"')}<span>${escHtml(bot.title)}</span><span class="bot-status-dot" style="background:${color}"></span>`;
+	row.dataset.status = bot.status;
+	row.title = `Bot · ${bot.status.replace(/_/g, ' ')} · ${bot.projectPath}`;
+	// The state colours the bot glyph itself: a 6px dot on the far right was easy
+	// to miss, while the icon is already the row's anchor.
+	row.style.setProperty('--bot-status', BOT_STATUS_COLOR[bot.status] ?? 'var(--panel-muted)');
+	row.innerHTML = `${icon('bot', 'class="bot-icon"')}<span>${escHtml(bot.title)}</span>`;
 	row.addEventListener('click', (event) => {
 		event.stopPropagation();
 		(window as any).__openBot?.(bot.id);
