@@ -58,10 +58,10 @@ describe('session-state: tombstone computation', () => {
 	});
 
 	it('missing local session becomes a local tombstone with its path', async () => {
-		await upsertSessionState('gone', { path: '/root/proj' });
+		await upsertSessionState('gone', { path: '/srv/proj' });
 		const tombs = computeTombstones(new Set(['cell']), new Map(), new Map());
 		expect(tombs).toHaveLength(1);
-		expect(tombs[0]).toMatchObject({ name: 'gone', path: '/root/proj', agentId: undefined, agentOnline: true });
+		expect(tombs[0]).toMatchObject({ name: 'gone', path: '/srv/proj', agentId: undefined, agentOnline: true });
 	});
 
 	it('missing agent session becomes an agent tombstone carrying online state', async () => {
