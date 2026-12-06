@@ -929,6 +929,9 @@ export function renderShell(cfg: ShellConfig): string {
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
   }
+  /* A short conversation sits at the bottom, next to the composer, instead of
+     leaving a screen-high void above it; long transcripts scroll as usual. */
+  .bots-messages > :first-child { margin-top: auto; }
   /* Shown only while the reader is away from the tail during streaming. */
   .bv-jump {
     position: absolute; right: 14px; bottom: calc(70px + env(safe-area-inset-bottom, 0px));
@@ -1127,7 +1130,7 @@ export function renderShell(cfg: ShellConfig): string {
   /* Throughput strip under the field: live rate, turn summary, context usage. */
   .bots-telemetry {
     display: flex; align-items: center; gap: 8px;
-    padding: 0 12px 6px;
+    padding: 0 12px 4px;
     font-size: 10.5px; color: var(--panel-muted);
     font-variant-numeric: tabular-nums;
   }
@@ -1274,7 +1277,7 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-suggest-item { padding: 12px 10px; }
     .bv-earlier { min-height: 44px; }
     .bv-queue { padding: 8px 10px; }
-    .bots-telemetry { padding: 0 10px 4px; font-size: 11px; }
+    .bots-telemetry { padding: 0 10px 2px; font-size: 11px; }
     .bv-queue-clear { min-height: 36px; }
     /* Dialogs are bottom sheets on a phone: reachable with a thumb, and the
        keyboard cannot push them off-screen. */

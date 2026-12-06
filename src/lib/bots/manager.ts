@@ -30,14 +30,17 @@ const BUSY_STATUSES: BotInstance['status'][] = ['starting', 'running', 'waiting_
  * prompt + output tokens. Reading it keeps "ctx 45.2k / 1M" visible after a hub
  * restart or when reopening a chat that predates the telemetry events.
  */
-export function readSessionContextUsage(sessionFile: string, tailBytes = 512 * 1024): number {
+export type SessionFootprint = { used: number; provider?: string; model?: string };
+
+/** What the session file remembers about the last assistant message. */
+export function readSessionFootprint(sessionFile: string, tailBytes = 512 * 1024): SessionFootprint {
 	let fd: number | null = null;
 	try {
 		fd = openSync(sessionFile, 'r');
 		const size = fstatSync(fd).size;
 		const start = Math.max(0, size - tailBytes);
 		const length = size - start;
-		if (length <= 0) return 0;
+		if (length <= 0) return { used: 0 };
 		const buffer = Buffer.alloc(length);
 		readSync(fd, buffer, 0, length, start);
 		const lines = buffer.toString('utf8').split('\n');
@@ -56,11 +59,17 @@ export function readSessionContextUsage(sessionFile: string, tailBytes = 512 * 1
 			const usage = message.usage as Usage | undefined;
 			if (!usage) continue;
 			const used = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0);
-			if (used > 0) return used;
+			if (used > 0) {
+				return {
+					used,
+					provider: typeof message.provider === 'string' ? message.provider : undefined,
+					model: typeof message.model === 'string' ? message.model : undefined,
+				};
+			}
 		}
-		return 0;
+		return { used: 0 };
 	} catch {
-		return 0;
+		return { used: 0 };
 	} finally {
 		if (fd !== null) {
 			try {
@@ -117,6 +126,8 @@ export class BotManager {
 	private telemetry = new Map<string, TelemetryTracker>();
 	/** Last known context footprint per bot, seeded from the session file. */
 	private contextUsage = new Map<string, number>();
+	/** Provider/model that produced the last assistant message, for the window size. */
+	private activeModel = new Map<string, { provider: string; id: string }>();
 	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
@@ -339,7 +350,13 @@ export class BotManager {
 				const turn = this.tracker(botId).turnEnd();
 				if (turn) {
 					// Persisted: reopening the chat still shows how fast that turn was.
-					this.emit(botId, { type: 'telemetry', turn, contextUsed: this.contextUsedFor(botId), at });
+					this.emit(botId, {
+						type: 'telemetry',
+						turn,
+						contextUsed: this.contextUsedFor(botId),
+						model: this.activeModel.get(botId),
+						at,
+					});
 				}
 				break;
 			}
@@ -357,6 +374,9 @@ export class BotManager {
 			case 'message_end': {
 				const message = raw.message as Record<string, unknown> | undefined;
 				if (message?.role === 'assistant') {
+					if (typeof message.provider === 'string' && typeof message.model === 'string') {
+						this.activeModel.set(botId, { provider: message.provider, id: message.model });
+					}
 					this.tracker(botId).messageEnd(message.usage as Usage | undefined);
 					this.tracker(botId).noteUsage(message.usage as Usage | undefined);
 					this.sendLiveTelemetry(botId, at, true);
@@ -787,7 +807,7 @@ export class BotManager {
 		const live = this.telemetry.get(id)?.live() ?? null;
 		// contextUsedFor() falls back to the session file, so reopening a chat (or
 		// reconnecting after a restart) still shows the context footprint.
-		ws.send(JSON.stringify({ type: 'telemetry', live, contextUsed: this.contextUsedFor(id), at: new Date().toISOString() }));
+		ws.send(JSON.stringify({ type: 'telemetry', live, contextUsed: this.contextUsedFor(id), model: this.activeModel.get(id), at: new Date().toISOString() }));
 		ws.on('close', () => this.sockets.get(id)?.delete(ws));
 		// Phones drop off the network without a close frame; ping and reap, so the
 		// client's reconnect always gets a clean stream instead of a half-open one.
@@ -838,9 +858,10 @@ export class BotManager {
 		if (cached && cached > 0) return cached;
 		const inst = this.store.getInstance(id);
 		if (!inst) return 0;
-		const seeded = readSessionContextUsage(inst.sessionFile);
-		if (seeded > 0) this.contextUsage.set(id, seeded);
-		return seeded;
+		const footprint = readSessionFootprint(inst.sessionFile);
+		if (footprint.used > 0) this.contextUsage.set(id, footprint.used);
+		if (footprint.provider && footprint.model) this.activeModel.set(id, { provider: footprint.provider, id: footprint.model });
+		return footprint.used;
 	}
 
 	private tracker(id: string): TelemetryTracker {
@@ -860,7 +881,7 @@ export class BotManager {
 		const last = this.telemetrySentAt.get(id) ?? 0;
 		if (!force && now - last < 400) return;
 		this.telemetrySentAt.set(id, now);
-		this.broadcast(id, { type: 'telemetry', live, contextUsed: this.contextUsedFor(id), at });
+		this.broadcast(id, { type: 'telemetry', live, contextUsed: this.contextUsedFor(id), model: this.activeModel.get(id), at });
 	}
 
 	private broadcast(id: string, event: BotEvent): void {

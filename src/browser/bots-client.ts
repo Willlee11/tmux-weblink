@@ -105,6 +105,7 @@ const state = {
 			costUsd: number;
 		};
 		contextUsed?: number;
+		model?: { provider: string; id: string };
 	}>(),
 	ws: null as WebSocket | null,
 	lastSocketAt: 0,
@@ -286,8 +287,8 @@ function formatTokens(value: number): string {
 
 /** Context window for the bot's model, as the catalog spells it (e.g. "1M"). */
 function contextWindowLabel(): string {
-	const bot = activeBot();
-	const model = bot?.model;
+	const running = state.activeId ? state.telemetry.get(state.activeId)?.model : undefined;
+	const model = running ?? activeBot()?.model;
 	if (!model?.provider || !model.id) return '';
 	const match = state.catalog?.models.find((entry) => entry.provider === model.provider && entry.model === model.id);
 	return match?.context ?? '';
@@ -313,14 +314,8 @@ function renderTelemetry(): void {
 		tps.innerHTML = `<span class="bv-tele-dot"></span>${live.tps.toFixed(1)} tok/s${live.stale ? ' · waiting' : ''}`;
 	} else if (turn) {
 		hasContent = true;
-		const parts: string[] = [];
-		if (typeof turn.tps === 'number') parts.push(`avg ${turn.tps.toFixed(1)} tok/s`);
-		if (turn.outputTokens > 0) parts.push(`${formatTokens(turn.outputTokens)} tok`);
-		if (turn.costUsd > 0) parts.push(`$${turn.costUsd.toFixed(4)}`);
-		if (typeof turn.ttftMs === 'number' && turn.ttftMs > 0) parts.push(`ttft ${formatDuration(turn.ttftMs)}`);
 		tps.classList.add('done');
-		tps.textContent = parts[0] ?? '';
-		meta.textContent = parts.slice(1).join(' · ');
+		tps.textContent = typeof turn.tps === 'number' ? `avg ${turn.tps.toFixed(1)} tok/s` : '';
 	}
 
 	const used = entry?.contextUsed ?? 0;
@@ -1539,6 +1534,10 @@ function handleEvent(event: Record<string, unknown>): void {
 			current.turn = event.turn as NonNullable<typeof current.turn>;
 		}
 		if (typeof event.contextUsed === 'number' && event.contextUsed > 0) current.contextUsed = event.contextUsed;
+		const model = event.model as { provider?: unknown; id?: unknown } | undefined;
+		if (model && typeof model.provider === 'string' && typeof model.id === 'string') {
+			current.model = { provider: model.provider, id: model.id };
+		}
 		state.telemetry.set(botId, current);
 		renderTelemetry();
 	} else if (type === 'queue') {

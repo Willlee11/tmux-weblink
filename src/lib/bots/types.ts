@@ -118,6 +118,8 @@ export type BotEvent =
 			live?: { tps: number | null; stale: boolean } | null;
 			turn?: import('./telemetry.js').TurnTelemetry;
 			contextUsed?: number;
+			/** Provider/model behind the context figure, so the client can size the window. */
+			model?: { provider: string; id: string };
 			at: string;
 	  };
 
