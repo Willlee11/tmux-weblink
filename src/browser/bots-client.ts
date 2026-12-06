@@ -35,6 +35,7 @@ type Bot = {
 	title: string;
 	templateId: string;
 	projectPath: string;
+	model?: { provider?: string; id?: string };
 	status: string;
 	parentBotId?: string;
 	depth: number;
@@ -89,6 +90,22 @@ const state = {
 	items: new Map<string, Item[]>(),
 	/** Pi's pending steering / follow-up queue, per bot. */
 	queues: new Map<string, { steering: string[]; followUp: string[] }>(),
+	/** Last streaming rate, last turn summary and context footprint, per bot. */
+	telemetry: new Map<string, {
+		live?: { tps: number | null; stale: boolean } | null;
+		turn?: {
+			tps: number | null;
+			ttftMs: number | null;
+			generationMs: number;
+			totalMs: number;
+			inputTokens: number;
+			outputTokens: number;
+			cacheReadTokens: number;
+			totalTokens: number;
+			costUsd: number;
+		};
+		contextUsed?: number;
+	}>(),
 	ws: null as WebSocket | null,
 	lastSocketAt: 0,
 	pollTimer: 0,
@@ -242,6 +259,66 @@ function renderSidebar(): void {
 	if (inboxButton) setInboxLabel(inboxButton, pending);
 	(window as any).__botsSnapshot = state.bots;
 	(window as any).__refreshSidebar?.();
+}
+
+/** 1234 -> 1.2k, 45200 -> 45.2k, 1200000 -> 1.2M */
+function formatTokens(value: number): string {
+	if (!Number.isFinite(value) || value <= 0) return '0';
+	if (value < 1000) return String(Math.round(value));
+	if (value < 10_000) return `${(value / 1000).toFixed(1)}k`;
+	if (value < 1_000_000) return `${Math.round(value / 1000)}k`;
+	return `${(value / 1_000_000).toFixed(1)}M`;
+}
+
+/** Context window for the bot's model, as the catalog spells it (e.g. "1M"). */
+function contextWindowLabel(): string {
+	const bot = activeBot();
+	const model = bot?.model;
+	if (!model?.provider || !model.id) return '';
+	const match = state.catalog?.models.find((entry) => entry.provider === model.provider && entry.model === model.id);
+	return match?.context ?? '';
+}
+
+function renderTelemetry(): void {
+	const bar = document.getElementById('bv-telemetry');
+	if (!bar) return;
+	const entry = state.activeId ? state.telemetry.get(state.activeId) : undefined;
+	const tps = bar.querySelector('.bv-tele-tps') as HTMLElement | null;
+	const meta = bar.querySelector('.bv-tele-meta') as HTMLElement | null;
+	const ctx = bar.querySelector('.bv-tele-ctx') as HTMLElement | null;
+	if (!tps || !meta || !ctx) return;
+
+	const live = entry?.live;
+	const turn = entry?.turn;
+	let hasContent = false;
+	tps.className = 'bv-tele-tps';
+	meta.textContent = '';
+	if (live && typeof live.tps === 'number') {
+		hasContent = true;
+		tps.classList.toggle('stale', live.stale);
+		tps.innerHTML = `<span class="bv-tele-dot"></span>${live.tps.toFixed(1)} tok/s${live.stale ? ' · waiting' : ''}`;
+	} else if (turn) {
+		hasContent = true;
+		const parts: string[] = [];
+		if (typeof turn.tps === 'number') parts.push(`avg ${turn.tps.toFixed(1)} tok/s`);
+		if (turn.outputTokens > 0) parts.push(`${formatTokens(turn.outputTokens)} tok`);
+		if (turn.costUsd > 0) parts.push(`$${turn.costUsd.toFixed(4)}`);
+		if (typeof turn.ttftMs === 'number' && turn.ttftMs > 0) parts.push(`ttft ${formatDuration(turn.ttftMs)}`);
+		tps.classList.add('done');
+		tps.textContent = parts[0] ?? '';
+		meta.textContent = parts.slice(1).join(' · ');
+	}
+
+	const used = entry?.contextUsed ?? 0;
+	const windowLabel = contextWindowLabel();
+	if (used > 0) {
+		hasContent = true;
+		ctx.textContent = `ctx ${formatTokens(used)}${windowLabel ? ` / ${windowLabel}` : ''}`;
+		ctx.hidden = false;
+	} else {
+		ctx.hidden = true;
+	}
+	bar.hidden = !hasContent;
 }
 
 /** Accessible name and tooltip carry the count; the badge shows it visually. */
@@ -554,6 +631,16 @@ function buildView(): void {
 	send.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
 	send.onclick = () => void sendInput();
 	composer.append(attachBtn, input, send);
+
+	// Fills the strip under the field: live throughput while streaming, the turn's
+	// average once it settles, plus the context footprint.
+	const telemetryBar = el('div', 'bots-telemetry');
+	telemetryBar.id = 'bv-telemetry';
+	telemetryBar.hidden = true;
+	const telemetryTps = el('span', 'bv-tele-tps');
+	const telemetryMeta = el('span', 'bv-tele-meta');
+	const telemetryCtx = el('span', 'bv-tele-ctx');
+	telemetryBar.append(telemetryTps, telemetryMeta, telemetryCtx);
 	// The field is the whole row: tapping the padding next to it focuses the
 	// textarea too, instead of doing nothing.
 	composer.addEventListener('click', (event) => {
@@ -576,7 +663,7 @@ function buildView(): void {
 		for (const file of files) void addAttachment(file);
 	});
 
-	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer);
+	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar);
 
 	view.append(head, messages, jump, composerWrap, modeMenu, moreMenu);
 	document.querySelector('.main-area')?.appendChild(view);
@@ -896,8 +983,11 @@ async function openBot(id: string): Promise<void> {
 	state.activeId = id;
 	renderedItems = [];
 	stickToBottom = true;
-	// A queue cached from a previous runtime must not survive reopening the chat.
+	// A queue cached from a previous runtime must not survive reopening the chat;
+	// telemetry is rebuilt from the replayed events instead.
 	state.queues.delete(id);
+	state.telemetry.delete(id);
+	renderTelemetry();
 	attachments.length = 0;
 	renderAttachments();
 	refreshQueue();
@@ -1398,6 +1488,13 @@ function handleEvent(event: Record<string, unknown>): void {
 	const items = state.items.get(botId) || [];
 	if (type === 'snapshot') {
 		state.items.set(botId, []);
+	} else if (type === 'telemetry') {
+		const current = state.telemetry.get(botId) ?? {};
+		if ('live' in event) current.live = event.live as { tps: number | null; stale: boolean } | null;
+		if (event.turn) current.turn = event.turn as NonNullable<typeof current.turn>;
+		if (typeof event.contextUsed === 'number' && event.contextUsed > 0) current.contextUsed = event.contextUsed;
+		state.telemetry.set(botId, current);
+		renderTelemetry();
 	} else if (type === 'queue') {
 		state.queues.set(botId, {
 			steering: Array.isArray(event.steering) ? (event.steering as string[]) : [],

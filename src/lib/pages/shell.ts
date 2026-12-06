@@ -1120,6 +1120,29 @@ export function renderShell(cfg: ShellConfig): string {
     color: var(--panel-danger, #e5534b);
   }
   .bv-composer-error[hidden] { display: none; }
+  /* Throughput strip under the field: live rate, turn summary, context usage. */
+  .bots-telemetry {
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 12px 6px;
+    font-size: 10.5px; color: var(--panel-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .bots-telemetry[hidden] { display: none; }
+  .bv-tele-tps { display: inline-flex; align-items: center; gap: 5px; color: var(--panel-accent); }
+  .bv-tele-tps.done { color: var(--panel-muted); }
+  .bv-tele-tps.stale { color: var(--panel-muted); }
+  .bv-tele-dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--panel-success);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .bv-tele-dot { animation: bv-pulse 1.3s ease-in-out infinite; }
+  }
+  @keyframes bv-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+  .bv-tele-meta { color: var(--panel-muted); }
+  .bv-tele-meta:empty { display: none; }
+  .bv-tele-ctx { margin-left: auto; color: var(--panel-muted); }
+  .bv-tele-ctx[hidden] { display: none; }
   .bots-composer { display: flex; gap: 4px; padding: 6px 8px; align-items: stretch; }
   .bots-composer .btn.primary[aria-busy="true"] { opacity: 0.55; cursor: default; }
   .bots-composer .btn.primary:disabled { filter: none; }
@@ -1245,6 +1268,7 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-suggest-item { padding: 12px 10px; }
     .bv-earlier { min-height: 44px; }
     .bv-queue { padding: 8px 10px; }
+    .bots-telemetry { padding: 0 10px 4px; font-size: 11px; }
     .bv-queue-clear { min-height: 36px; }
     /* Dialogs are bottom sheets on a phone: reachable with a thumb, and the
        keyboard cannot push them off-screen. */

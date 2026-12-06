@@ -6,6 +6,7 @@ import type { WebSocket } from 'ws';
 import { getBotStore } from './store.js';
 import { materialize } from './materialize.js';
 import { PiRpc } from './rpc.js';
+import { TelemetryTracker, type Usage } from './telemetry.js';
 import { buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
 import type {
 	Approval,
@@ -64,6 +65,9 @@ export class BotManager {
 	private streaming = new Set<string>();
 	/** Pi's pending queues, so a client that reconnects gets the current state. */
 	private queues = new Map<string, { steering: string[]; followUp: string[] }>();
+	/** Per-bot throughput tracker (same maths as pi-open-tui's footer). */
+	private telemetry = new Map<string, TelemetryTracker>();
+	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
 		this.token = this.store.token;
@@ -244,6 +248,8 @@ export class BotManager {
 		});
 		this.runtimes.set(inst.id, rpc);
 		this.queues.delete(inst.id);
+		this.telemetry.delete(inst.id);
+		this.tracker(inst.id).agentStart();
 		inst.status = 'starting';
 		inst.pid = undefined;
 		this.store.saveInstance(inst);
@@ -268,19 +274,40 @@ export class BotManager {
 		switch (type) {
 			case 'agent_start':
 				this.streaming.add(botId);
+				this.tracker(botId).agentStart();
+				this.sendLiveTelemetry(botId, at, true);
 				this.setStatus(botId, 'running');
 				break;
 			case 'agent_end':
 				break;
+			case 'turn_start':
+				this.tracker(botId).turnStart();
+				break;
+			case 'turn_end': {
+				const turn = this.tracker(botId).turnEnd();
+				if (turn) {
+					// Persisted: reopening the chat still shows how fast that turn was.
+					this.emit(botId, { type: 'telemetry', turn, contextUsed: this.tracker(botId).contextUsed(), at });
+				}
+				break;
+			}
 			case 'agent_settled':
+				this.tracker(botId).agentSettled();
+				this.broadcast(botId, { type: 'telemetry', live: null, at });
 				this.streaming.delete(botId);
 				// The run is over, so anything still listed as queued was dropped.
 				this.clearQueueState(botId);
 				this.setStatus(botId, raw.aborted === true ? 'cancelled' : 'completed');
 				break;
 			case 'message_start':
+				this.tracker(botId).messageStart();
+				break;
 			case 'message_end': {
 				const message = raw.message as Record<string, unknown> | undefined;
+				if (message?.role === 'assistant') {
+					this.tracker(botId).messageEnd(message.usage as Usage | undefined);
+					this.sendLiveTelemetry(botId, at, true);
+				}
 				if (message) {
 					if (type === 'message_end' && message.role === 'assistant') {
 						const inst = this.store.getInstance(botId);
@@ -306,6 +333,8 @@ export class BotManager {
 								? 'tool-args'
 								: null;
 				if (!kind) break;
+				this.tracker(botId).observeDelta(String(update.delta || ''));
+				this.sendLiveTelemetry(botId, at);
 				const message = raw.message as Record<string, unknown> | undefined;
 				this.emit(botId, {
 					type: 'delta',
@@ -674,6 +703,8 @@ export class BotManager {
 		// permanent "queued" banner.
 		const queue = this.queues.get(id) ?? { steering: [], followUp: [] };
 		ws.send(JSON.stringify({ type: 'queue', steering: queue.steering, followUp: queue.followUp, at: new Date().toISOString() }));
+		const live = this.telemetry.get(id)?.live() ?? null;
+		ws.send(JSON.stringify({ type: 'telemetry', live, contextUsed: this.telemetry.get(id)?.contextUsed() ?? 0, at: new Date().toISOString() }));
 		ws.on('close', () => this.sockets.get(id)?.delete(ws));
 		// Phones drop off the network without a close frame; ping and reap, so the
 		// client's reconnect always gets a clean stream instead of a half-open one.
@@ -712,6 +743,26 @@ export class BotManager {
 		}
 		this.queues.set(id, { steering: [], followUp: [] });
 		this.emit(id, { type: 'queue', steering: [], followUp: [], at: new Date().toISOString() });
+	}
+
+	private tracker(id: string): TelemetryTracker {
+		let tracker = this.telemetry.get(id);
+		if (!tracker) {
+			tracker = new TelemetryTracker();
+			this.telemetry.set(id, tracker);
+		}
+		return tracker;
+	}
+
+	/** Streaming rates are ephemeral: broadcast them, never append to the event log. */
+	private sendLiveTelemetry(id: string, at: string, force = false): void {
+		const live = this.tracker(id).live();
+		if (!live) return;
+		const now = Date.now();
+		const last = this.telemetrySentAt.get(id) ?? 0;
+		if (!force && now - last < 400) return;
+		this.telemetrySentAt.set(id, now);
+		this.broadcast(id, { type: 'telemetry', live, contextUsed: this.tracker(id).contextUsed(), at });
 	}
 
 	private broadcast(id: string, event: BotEvent): void {
