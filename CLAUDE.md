@@ -31,6 +31,16 @@
    子进程）。重启会让正在运行的 bot 断开，刷新页面后在侧栏点 Resume 即可从 session 继续。
    若要避免响应被重启截断，可以把重启放到延时后台任务里（例如 `sleep 20`）。
 
+## 部署红线（别踩）
+
+- **不要给 `tmux-weblink.service` 设 `KillMode=control-group`（或任何杀整个 cgroup 的模式）**。
+  终端通道的 tmux server 是 hub 拉起后常驻的进程，落在同一个 cgroup 里；`systemctl restart`
+  会把 tmux server 一起杀掉，**用户所有 tmux session 瞬间消失**（2026-12-06 出过事故）。
+  保持 `KillMode=process`；需要回收 pi 子进程时，由 hub 自己在 SIGTERM 里调用
+  `shutdownBots()`（只杀 bot runtime 的进程组，不碰 tmux）。
+- 改 unit 前先用 `cat /sys/fs/cgroup/system.slice/tmux-weblink.service/cgroup.procs` 看清
+  cgroup 里到底有哪些进程。
+
 ## 注意
 
 - 发版后 npm registry 可能需要 1–3 分钟才对 `npm view` / `npm pack` 可见；此时**不要**重推 tag

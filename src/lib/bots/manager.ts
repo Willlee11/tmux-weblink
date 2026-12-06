@@ -537,6 +537,23 @@ export class BotManager {
 		return [...queueTexts(data.steering), ...queueTexts(data.followUp)];
 	}
 
+	/**
+	 * Kill every bot runtime (called when the hub shuts down). Pi runs in its own
+	 * process group, so this is exact — it never touches the tmux server, whose
+	 * sessions must outlive the web layer.
+	 */
+	shutdown(): void {
+		for (const [id, rpc] of this.runtimes) {
+			try {
+				rpc.kill();
+			} catch {
+				/* already gone */
+			}
+			this.streaming.delete(id);
+		}
+		this.runtimes.clear();
+	}
+
 	stop(id: string, cascade = true): void {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
@@ -720,6 +737,11 @@ export function getBotManager(): BotManager {
 		manager = new BotManager(port);
 	}
 	return manager;
+}
+
+/** Hub shutdown: stop bot children without touching tmux. */
+export function shutdownBots(): void {
+	manager?.shutdown();
 }
 
 export { MAX_DEPTH, MAX_CONCURRENT_PER_PROJECT, READONLY_TOOLS, ORCHESTRATION_TOOLS };

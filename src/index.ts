@@ -38,6 +38,7 @@ import { cmdSetup, cmdTheme, printUsage, printVersion } from "./lib/cli.js";
 import { readSettings } from "./lib/settings.js";
 import { readActiveTheme } from "./lib/theme-store.js";
 import { buildApp } from "./lib/build-app.js";
+import { shutdownBots } from "./lib/bots/manager.js";
 import { getDataRoot } from "./lib/state-paths.js";
 import { getBotManager } from "./lib/bots/manager.js";
 import { attachTerminal, type AttachedTerminal, killAllAttachedPtys } from "./lib/attach-terminal.js";
@@ -941,7 +942,9 @@ setInterval(() => {
 }, 10 * 1000).unref();
 
 function cleanup() {
-
+	// Only our own children: tmux is a separate long-lived server (its sessions must
+	// survive a hub restart), and the unit's KillMode must stay `process` for that.
+	shutdownBots();
 	stopAgentClient();
 	killAllControlClients();
 	killAllAttachedPtys();
