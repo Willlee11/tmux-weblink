@@ -324,7 +324,10 @@ function renderTelemetry(): void {
 	const windowLabel = contextWindowLabel();
 	if (used > 0) {
 		hasContent = true;
-		ctx.textContent = `ctx ${formatTokens(used)}${windowLabel ? ` / ${windowLabel}` : ''}`;
+		// Just the numbers: "705k / 1M" reads as context usage next to the rate.
+		ctx.textContent = `${formatTokens(used)}${windowLabel ? ` / ${windowLabel}` : ''}`;
+		ctx.title = `Context: ${used.toLocaleString()} tokens${windowLabel ? ` of ${windowLabel}` : ''}`;
+		ctx.setAttribute('aria-label', ctx.title);
 		ctx.hidden = false;
 	} else {
 		ctx.hidden = true;
