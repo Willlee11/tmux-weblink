@@ -953,6 +953,10 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-msg { max-width: min(860px, 100%); font-size: 13px; line-height: 1.55; }
   .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; }
   .bv-assistant { align-self: flex-start; }
+  /* Images attached to a user message (served from the hub, never inlined). */
+  .bv-user-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .bv-user-image { display: block; border-radius: 8px; overflow: hidden; border: 1px solid color-mix(in srgb, var(--panel-accent) 25%, transparent); }
+  .bv-user-images img { display: block; max-width: 100%; max-height: 180px; object-fit: cover; }
   .bv-text { word-break: break-word; overflow-wrap: anywhere; }
   .bv-thinking { margin-bottom: 6px; color: var(--panel-muted); font-size: 12px; }
   .bv-thinking summary { cursor: pointer; opacity: 0.8; }

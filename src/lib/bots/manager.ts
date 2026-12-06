@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import type { WebSocket } from 'ws';
@@ -580,6 +581,31 @@ export class BotManager {
 	}
 
 	// ── user actions ────────────────────────────────────────────────────────
+	/** Store an attached image on disk and return its URL, so the transcript can show it. */
+	private storeImage(id: string, image: PromptImage): { src: string; mimeType: string } | null {
+		const ext =
+			image.mimeType === 'image/png'
+				? 'png'
+				: image.mimeType === 'image/jpeg'
+					? 'jpg'
+					: image.mimeType === 'image/webp'
+						? 'webp'
+						: image.mimeType === 'image/gif'
+							? 'gif'
+							: null;
+		if (!ext) return null;
+		try {
+			const dir = path.join(this.store.root, 'instances', id, 'uploads');
+			mkdirSync(dir, { recursive: true, mode: 0o700 });
+			const file = `${createHash('sha256').update(image.data).digest('hex').slice(0, 24)}.${ext}`;
+			const full = path.join(dir, file);
+			if (!existsSync(full)) writeFileSync(full, Buffer.from(image.data, 'base64'), { mode: 0o600 });
+			return { src: `/api/bots/${id}/uploads/${file}`, mimeType: image.mimeType };
+		} catch {
+			return null;
+		}
+	}
+
 	async input(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[]): Promise<void> {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
@@ -602,7 +628,8 @@ export class BotManager {
 			);
 		}
 		const at = new Date().toISOString();
-		this.emit(id, { type: 'user', text, at });
+		const stored = (images ?? []).map((image) => this.storeImage(id, image)).filter((image): image is { src: string; mimeType: string } => image !== null);
+		this.emit(id, { type: 'user', text, at, ...(stored.length ? { images: stored } : {}) });
 		const command: Record<string, unknown> = { type: 'prompt', message: text };
 		if (images?.length) {
 			command.images = images.map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }));

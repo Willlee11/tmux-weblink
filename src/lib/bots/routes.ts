@@ -1,4 +1,6 @@
 import type { Hono, MiddlewareHandler } from 'hono';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { BotManager, PromptImage } from './manager.js';
 import { exportBots, importBots, type BotsBundle } from './transfer.js';
 
@@ -243,6 +245,20 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
+	});
+
+	// Images attached to a prompt: stored per instance, only served to a signed-in user.
+	app.get('/api/bots/:id/uploads/:file', userOnly(), (c) => {
+		const file = c.req.param('file');
+		if (!/^[a-f0-9]{8,64}\.(png|jpg|webp|gif)$/.test(file)) return c.json({ error: 'not found' }, 404);
+		const full = path.join(manager.store.root, 'instances', c.req.param('id'), 'uploads', file);
+		if (!existsSync(full)) return c.json({ error: 'not found' }, 404);
+		const ext = path.extname(file);
+		const mime: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' };
+		return c.body(readFileSync(full), 200, {
+			'Content-Type': mime[ext] ?? 'application/octet-stream',
+			'Cache-Control': 'private, max-age=31536000, immutable',
+		});
 	});
 
 	app.post('/api/bots/:id/queue/clear', userOnly(), async (c) => {

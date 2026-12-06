@@ -126,3 +126,22 @@ describe('BotManager.input', () => {
 		expect(calls[1]).toMatchObject({ message: 'steer me', streamingBehavior: 'steer' });
 	});
 });
+
+describe('BotManager.input with images', () => {
+	it('stores attachments and reports them on the user event', async () => {
+		const manager = new BotManager(0);
+		const inst = makeInstance('running');
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		attachRuntime(manager, inst.id, calls);
+
+		// 1x1 transparent PNG
+		const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+		await manager.input(inst.id, 'look at this', undefined, [{ data: png, mimeType: 'image/png' }]);
+
+		expect(calls[0]).toMatchObject({ type: 'prompt', message: 'look at this' });
+		expect(Array.isArray(calls[0].images)).toBe(true);
+		const user = manager.store.readEvents(inst.id, 20).find((event) => event.type === 'user');
+		expect(user && user.type === 'user' ? user.images?.[0]?.src : '').toMatch(/^\/api\/bots\/[^/]+\/uploads\/[a-f0-9]+\.png$/);
+	});
+});

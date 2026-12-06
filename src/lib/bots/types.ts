@@ -108,7 +108,8 @@ export type BotEvent =
 	  }
 	| { type: 'approval'; approval: Approval; at: string }
 	| { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; at: string }
-	| { type: 'user'; text: string; at: string }
+	/** `images` are stored uploads (served from /api/bots/:id/uploads/). */
+	| { type: 'user'; text: string; at: string; images?: { src: string; mimeType?: string }[] }
 	/** Pi's pending steering / follow-up queue changed (both are full snapshots). */
 	| { type: 'queue'; steering: string[]; followUp: string[]; at: string }
 	/** Streaming throughput; `live` is broadcast-only, `turn` is persisted. */

@@ -68,7 +68,7 @@ type ToolItem = {
 	startedAt?: number;
 };
 type Item =
-	| { kind: 'user'; text: string }
+	| { kind: 'user'; text: string; images?: { src: string; mimeType?: string }[] }
 	| { kind: 'assistant'; text: string; thinking: string }
 	| ToolItem
 	| { kind: 'approval'; approval: Approval; decided?: 'allowed' | 'denied' }
@@ -1261,6 +1261,23 @@ function renderItem(item: Item): HTMLElement {
 	if (item.kind === 'user') {
 		const bubble = el('div', 'bv-msg bv-user');
 		bubble.appendChild(renderMarkdown(item.text));
+		if (item.images?.length) {
+			// Thumbnails open the full image in a new tab; the file is served by the hub.
+			const strip = el('div', 'bv-user-images');
+			for (const image of item.images) {
+				const link = el('a', 'bv-user-image');
+				link.href = image.src;
+				link.target = '_blank';
+				link.rel = 'noreferrer noopener';
+				const img = el('img');
+				img.src = image.src;
+				img.alt = 'attached image';
+				img.loading = 'lazy';
+				link.appendChild(img);
+				strip.appendChild(link);
+			}
+			bubble.appendChild(strip);
+		}
 		return bubble;
 	}
 	if (item.kind === 'assistant') {
@@ -1534,7 +1551,12 @@ function handleEvent(event: Record<string, unknown>): void {
 		// A message we just sent: follow it to the bottom even if the reader had
 		// scrolled up while the previous turn streamed.
 		stickToBottom = true;
-		pushItem({ kind: 'user', text: String(event.text || '') });
+		const images = Array.isArray(event.images)
+			? (event.images as { src?: unknown; mimeType?: unknown }[])
+					.filter((image) => typeof image?.src === 'string')
+					.map((image) => ({ src: String(image.src), mimeType: typeof image.mimeType === 'string' ? image.mimeType : undefined }))
+			: [];
+		pushItem({ kind: 'user', text: String(event.text || ''), ...(images.length ? { images } : {}) });
 	} else if (type === 'status') {
 		const bot = activeBot();
 		const next = String(event.status || '');
