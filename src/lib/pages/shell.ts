@@ -853,6 +853,10 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .bv-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
   .bv-inbox-count { margin-left: 5px; font-size: 10.5px; color: var(--panel-accent); }
+  /* Paused after a restart: bring the bot back in one tap. */
+  .bv-resume { color: var(--panel-accent); border-color: color-mix(in srgb, var(--panel-accent) 45%, var(--panel-border)); }
+  .bv-resume:hover { background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .bv-resume:disabled { opacity: 0.5; }
   .bv-inbox-count:empty { display: none; }
   .bots-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--panel-muted); }
 

@@ -69,8 +69,10 @@ export class BotManager {
 		// Bots interrupted by a hub restart are resumable from their session file.
 		for (const inst of this.store.listInstances()) {
 			let changed = false;
+			let interrupted = false;
 			if (!TERMINAL_STATUSES.includes(inst.status) && inst.status !== 'queued') {
 				inst.status = 'stale';
+				interrupted = true;
 				changed = true;
 			}
 			const mode = normaliseMode(inst.runtimeMode);
@@ -79,6 +81,17 @@ export class BotManager {
 				changed = true;
 			}
 			if (changed) this.store.saveInstance(inst);
+			if (interrupted) {
+				// Silence is the worst part of a restart: say what happened and what to do.
+				const at = new Date().toISOString();
+				this.emit(inst.id, { type: 'status', status: 'stale', at });
+				this.emit(inst.id, {
+					type: 'notice',
+					level: 'warn',
+					text: 'The hub restarted while this bot was running, so it is paused. Press Resume or send a message to continue from its session.',
+					at,
+				});
+			}
 		}
 	}
 

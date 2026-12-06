@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { hostname, networkInterfaces } from "node:os";
 
@@ -38,6 +38,7 @@ import { cmdSetup, cmdTheme, printUsage, printVersion } from "./lib/cli.js";
 import { readSettings } from "./lib/settings.js";
 import { readActiveTheme } from "./lib/theme-store.js";
 import { buildApp } from "./lib/build-app.js";
+import { getDataRoot } from "./lib/state-paths.js";
 import { getBotManager } from "./lib/bots/manager.js";
 import { attachTerminal, type AttachedTerminal, killAllAttachedPtys } from "./lib/attach-terminal.js";
 import { acquireControlClient, killAllControlClients } from "./lib/tmux-control.js";
@@ -319,6 +320,44 @@ function lanIPv4Addresses(): string[] {
 	} catch {}
 	return out;
 }
+
+/**
+ * A pidfile in the data root. Two hubs sharing one data directory fight over the
+ * same bots (each one pauses or resumes the other's runtimes on startup), which is
+ * confusing to debug; at least say so loudly.
+ */
+function recordHubPid(): void {
+	try {
+		const lockPath = path.join(getDataRoot(), 'hub.pid');
+		mkdirSync(path.dirname(lockPath), { recursive: true });
+		if (existsSync(lockPath)) {
+			const other = Number(readFileSync(lockPath, 'utf8').trim());
+			if (Number.isFinite(other) && other > 0 && other !== process.pid) {
+				try {
+					process.kill(other, 0);
+					console.warn(
+						`[hub] warning: another tmux-weblink (pid ${other}) is using ${getDataRoot()}.` +
+							' Two hubs sharing a data directory will pause or resume each other\'s bots.',
+					);
+				} catch {
+					/* stale pidfile from a crash */
+				}
+			}
+		}
+		writeFileSync(lockPath, String(process.pid), { mode: 0o600 });
+		process.once('exit', () => {
+			try {
+				if (readFileSync(lockPath, 'utf8').trim() === String(process.pid)) unlinkSync(lockPath);
+			} catch {
+				/* already gone */
+			}
+		});
+	} catch {
+		/* best effort */
+	}
+}
+
+recordHubPid();
 
 const server = serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
 	console.log(`tmux-web running at http://localhost:${info.port}`);

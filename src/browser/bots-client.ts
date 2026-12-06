@@ -306,6 +306,21 @@ function buildView(): void {
 	// paint under later siblings, which let the composer show through the sheet.
 	modeWrap.append(modeBtn);
 
+	const resumeBtn = el('button', 'btn bv-resume', 'Resume');
+	resumeBtn.id = 'bv-resume';
+	resumeBtn.type = 'button';
+	resumeBtn.title = 'Continue this bot from its session';
+	resumeBtn.onclick = () => {
+		if (!state.activeId) return;
+		resumeBtn.disabled = true;
+		void api(`/api/bots/${state.activeId}/resume`, { method: 'POST' })
+			.then(() => refresh(true))
+			.finally(() => {
+				resumeBtn.disabled = false;
+			});
+	};
+	resumeBtn.hidden = true;
+
 	const inbox = el('button', 'btn bv-inbox');
 	inbox.id = 'bv-inbox';
 	inbox.title = 'Requests waiting for you';
@@ -390,7 +405,7 @@ function buildView(): void {
 
 	// No close button: the brand in the app header already returns to the session
 	// list (and picking a session, or opening a file, leaves the chat view).
-	actions.append(modeWrap, inbox, moreBtn);
+	actions.append(modeWrap, resumeBtn, inbox, moreBtn);
 	head.append(titleWrap, actions);
 
 	const messages = el('div', 'bots-messages');
@@ -880,6 +895,12 @@ async function openBot(id: string): Promise<void> {
 	if (editor) editor.style.display = 'none';
 	renderSidebar();
 	renderTranscript();
+	// A bot paused by a hub restart resumes as soon as it is opened; the session
+	// file holds the conversation, so nothing is lost.
+	const opened = activeBot();
+	if (opened && opened.status === 'stale') {
+		void api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true)).catch(() => {});
+	}
 	try {
 		state.ws?.close();
 	} catch {
@@ -931,6 +952,8 @@ function updateHeader(): void {
 		item.classList.toggle('active', active);
 		item.setAttribute('aria-checked', active ? 'true' : 'false');
 	}
+	const resumeButton = document.getElementById('bv-resume') as HTMLButtonElement | null;
+	if (resumeButton) resumeButton.hidden = !['stale', 'completed', 'failed', 'cancelled'].includes(bot.status);
 	const allowAll = document.getElementById('bv-allow-all') as HTMLButtonElement | null;
 	const pending = state.approvals.filter((a) => a.botId === bot.id).length;
 	if (allowAll) {

@@ -78,6 +78,18 @@ describe('BotManager.input', () => {
 		expect(calls[0]).toMatchObject({ streamingBehavior: 'followUp' });
 	});
 
+	it('announces why a bot was paused by a hub restart', () => {
+		// A running bot at startup means the previous hub died mid-run.
+		const inst = makeInstance('running');
+		manager.store.saveInstance(inst);
+		new BotManager(0);
+		const events = manager.store.readEvents(inst.id, 50);
+		expect(manager.store.getInstance(inst.id)?.status).toBe('stale');
+		expect(events.some((event) => event.type === 'status' && event.status === 'stale')).toBe(true);
+		const notice = events.find((event) => event.type === 'notice');
+		expect(notice && notice.type === 'notice' ? notice.text : '').toMatch(/hub restarted/i);
+	});
+
 	it('retries as steering when Pi reports the run is already streaming', async () => {
 		// The stored status lagged behind the agent, so the first prompt carried no
 		// streamingBehavior and Pi rejected it.
