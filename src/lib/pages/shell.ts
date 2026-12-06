@@ -852,12 +852,22 @@ export function renderShell(cfg: ShellConfig): string {
     background: color-mix(in srgb, currentColor 12%, transparent);
   }
   .bv-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
-  .bv-inbox-count { margin-left: 5px; font-size: 10.5px; color: var(--panel-accent); }
+  /* Inbox icon with a count badge, same geometry as the other header icons. */
+  .bv-inbox-btn { position: relative; }
+  .bv-inbox-badge {
+    position: absolute; top: -5px; right: -5px;
+    min-width: 15px; height: 15px; padding: 0 3px;
+    border-radius: 999px; background: #e0a23c; color: #1b1b1b;
+    font-family: var(--font-sans); font-size: 9.5px; font-weight: 600;
+    line-height: 15px; text-align: center;
+    box-shadow: 0 0 0 2px var(--page-bg);
+    pointer-events: none;
+  }
+  .bv-inbox-badge[hidden] { display: none; }
   /* Paused after a restart: bring the bot back in one tap. */
   .bv-resume { color: var(--panel-accent); border-color: color-mix(in srgb, var(--panel-accent) 45%, var(--panel-border)); }
   .bv-resume:hover { background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
   .bv-resume:disabled { opacity: 0.5; }
-  .bv-inbox-count:empty { display: none; }
   .bots-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--panel-muted); }
 
   .bots-messages {

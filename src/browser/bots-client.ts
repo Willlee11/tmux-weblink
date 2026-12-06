@@ -222,9 +222,21 @@ function renderSidebar(): void {
 		badge.textContent = String(pending);
 	}
 	const count = document.getElementById('bv-inbox-count');
-	if (count) count.textContent = pending ? `(${pending})` : '';
+	if (count) {
+		count.textContent = pending ? String(pending) : '';
+		count.hidden = pending === 0;
+	}
+	const inboxButton = document.getElementById('bv-inbox');
+	if (inboxButton) setInboxLabel(inboxButton, pending);
 	(window as any).__botsSnapshot = state.bots;
 	(window as any).__refreshSidebar?.();
+}
+
+/** Accessible name and tooltip carry the count; the badge shows it visually. */
+function setInboxLabel(button: HTMLElement, pending: number): void {
+	const label = pending > 0 ? `Needs you (${pending})` : 'Needs you';
+	button.title = pending > 0 ? `${pending} request${pending === 1 ? '' : 's'} waiting for you` : 'Nothing waiting for you';
+	button.setAttribute('aria-label', label);
 }
 
 function wireSettingsEntries(): void {
@@ -322,13 +334,12 @@ function buildView(): void {
 	};
 	resumeBtn.hidden = true;
 
-	const inbox = el('button', 'btn bv-inbox');
+	// Inbox icon with a count badge: same shape as the mode and overflow buttons.
+	const inbox = el('button', 'bv-icon-btn bv-inbox-btn');
 	inbox.id = 'bv-inbox';
-	inbox.title = 'Requests waiting for you';
-	const inboxLabel = el('span', undefined, 'Needs you');
-	const inboxCount = el('span', 'bv-inbox-count');
-	inboxCount.id = 'bv-inbox-count';
-	inbox.append(inboxLabel, inboxCount);
+	inbox.type = 'button';
+	setInboxLabel(inbox, 0);
+	inbox.innerHTML = `${icon('inbox', 'width="16" height="16"')}<span class="bv-inbox-badge" id="bv-inbox-count" hidden></span>`;
 	inbox.onclick = () => void openInbox();
 
 	// One overflow sheet holds everything occasional or destructive, so the bar stays
