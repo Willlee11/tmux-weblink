@@ -1037,11 +1037,18 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tool-spinner { display: inline-flex; color: var(--panel-accent); }
   .bv-tool-spinner svg { display: block; }
   @media (prefers-reduced-motion: no-preference) {
-    /* The glyph's arrowhead sits clockwise-behind its tail, so a clockwise spin
-       reads as the tail chasing the head backwards; run it the other way. */
-    .bv-tool[data-running="1"] .bv-tool-spinner svg { animation: bv-spin-ccw 1s linear infinite; }
+    /* Mirrored, the arrowhead comes first in a clockwise turn, so the glyph spins
+       clockwise with its head leading. Order matters: mirror in glyph space first,
+       then rotate (the other order ends up counter-clockwise again). */
+    .bv-tool[data-running="1"] .bv-tool-spinner svg {
+      transform: rotate(0deg) scaleX(-1);
+      animation: bv-spin-cw 1s linear infinite;
+    }
   }
-  @keyframes bv-spin-ccw { to { transform: rotate(-360deg); } }
+  @keyframes bv-spin-cw {
+    from { transform: rotate(0deg) scaleX(-1); }
+    to { transform: rotate(360deg) scaleX(-1); }
+  }
   .bv-pre { margin: 0; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; border-top: 1px solid var(--panel-border); color: var(--panel-muted); }
   .bv-output { color: var(--page-fg); }
 
