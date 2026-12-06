@@ -15,7 +15,7 @@
   "scripts": {
     "postinstall": "node scripts/fix-pty-perms.mjs",
     "prepublishOnly": "npm run build",
-    "build": "tsc && npm run check:drawer-scripts && npm run generate-icons && npm run build:client && npm run build:exts && npm run minify:dist",
+    "build": "tsc && npm run check:drawer-scripts && npm run build:client && npm run generate-icons && npm run build:exts && npm run minify:dist",
     "generate-icons": "node scripts/generate-icons.mjs",
     "check:drawer-scripts": "tsx scripts/check-drawer-scripts.ts",
     "build:client": "node scripts/build-client.mjs",
@@ -26,7 +26,7 @@
     "build:exts": "node scripts/build-exts.mjs --force",
     "minify:dist": "node scripts/minify-dist.mjs",
     "start": "node dist/index.js",
-    "predev": "node scripts/build-client.mjs && node scripts/build-exts.mjs",
+    "predev": "node scripts/build-client.mjs && node scripts/generate-icons.mjs && node scripts/build-exts.mjs --force",
     "dev": "TMUX_WEB_DEV=1 npx tsx src/index.ts"
   },
   "keywords": [

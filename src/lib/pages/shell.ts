@@ -1243,9 +1243,12 @@ export function renderShell(cfg: ShellConfig): string {
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="tmux-web" />
-<link rel="apple-touch-icon" href="/assets/icon-192.png" />
-<link rel="manifest" href="/manifest.json" />
+<!-- iOS reads the apple-touch-icon (opaque, square); everything else uses the manifest. -->
+<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon-180.png" />
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+<link rel="icon" type="image/png" sizes="192x192" href="/assets/icon-192.png" />
+<link rel="manifest" href="/manifest.json" />
+<meta name="theme-color" content="${theme.shell.pageBg}" />
 <title>tmux-weblink</title>
 <style>
   ${cssVarsStyle(theme.shell)}

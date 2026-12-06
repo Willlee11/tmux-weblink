@@ -285,6 +285,11 @@ export function buildApp(deps: BuildAppDeps): Hono {
 				'.css': 'text/css; charset=utf-8',
 				'.js': 'application/javascript; charset=utf-8',
 				'.map': 'application/json; charset=utf-8',
+				// Manifest icons must be served as images or browsers ignore them.
+				'.png': 'image/png',
+				'.svg': 'image/svg+xml',
+				'.webp': 'image/webp',
+				'.ico': 'image/x-icon',
 			};
 			return c.body(content, 200, {
 				'Content-Type': mime[ext] ?? 'application/octet-stream',
@@ -294,11 +299,23 @@ export function buildApp(deps: BuildAppDeps): Hono {
 		return c.notFound();
 	});
 
-	const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect x="2.5" y="5.5" width="27" height="21" rx="4" fill="#0d1117" stroke="#7dd3fc" stroke-width="2"/>
-  <path d="M8 13l4.2 3.1L8 19.2" fill="none" stroke="#7dd3fc" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-  <line x1="15.5" y1="19.6" x2="22.5" y2="19.6" stroke="#7dd3fc" stroke-width="2.2" stroke-linecap="round"/>
+	const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#101620"/>
+      <stop offset="1" stop-color="#090c11"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="46%" cy="50%" r="62%">
+      <stop offset="0" stop-color="#7dd3fc" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#7dd3fc" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+  <rect width="64" height="64" rx="14" fill="url(#glow)"/>
+  <path d="M19 24.3 29 32 19 39.7" fill="none" stroke="#7dd3fc" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="35" y1="39.7" x2="45" y2="39.7" stroke="#7dd3fc" stroke-width="4.6" stroke-linecap="round"/>
 </svg>`;
+
 
 	const serveFavicon = (c: import('hono').Context) =>
 		c.body(FAVICON_SVG, 200, {
@@ -309,29 +326,44 @@ export function buildApp(deps: BuildAppDeps): Hono {
 	app.get('/favicon.svg', serveFavicon);
 	app.get('/favicon.ico', serveFavicon);
 
-	const MANIFEST_JSON = {
-		name: 'tmux-weblink',
-		short_name: 'tmux-web',
-		description: 'Access your tmux sessions from the browser',
-		start_url: '/',
-		display: 'standalone',
-		background_color: '#0d1117',
-		theme_color: '#0d1117',
-		icons: [
-			{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png' },
-			{ src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png' },
-		],
-	};
-
-	app.get('/manifest.json', (c) =>
-		c.json(MANIFEST_JSON, 200, {
-			'Cache-Control': 'public, max-age=3600',
-		}),
-	);
+	app.get('/manifest.json', async (c) => {
+		const theme = await readActiveTheme();
+		return c.json(
+			{
+				id: '/',
+				name: 'tmux-weblink',
+				short_name: 'tmux-web',
+				description: 'Access your tmux sessions from the browser',
+				start_url: '/',
+				scope: '/',
+				display: 'standalone',
+				display_override: ['standalone', 'minimal-ui'],
+				orientation: 'any',
+				background_color: theme.shell.pageBg,
+				theme_color: theme.shell.panelBg,
+				categories: ['developer', 'productivity', 'utilities'],
+				icons: [
+					{ src: '/assets/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+					{ src: '/assets/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+					// Android crops "any" icons to its own shape; the maskable set keeps the
+					// glyph inside the safe circle.
+					{ src: '/assets/icon-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+					{ src: '/assets/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+				],
+			},
+			200,
+			{ 'Cache-Control': 'public, max-age=300' },
+		);
+	});
 
 	const SERVICE_WORKER_JS = `// tmux-weblink Service Worker
 const CACHE = "tmux-weblink-v2";
-const ASSETS = ["/", "/favicon.svg"];
+const ASSETS = [
+  "/", "/manifest.json", "/favicon.svg",
+  "/assets/icon-192.png", "/assets/icon-512.png",
+  "/assets/icon-maskable-192.png", "/assets/icon-maskable-512.png",
+  "/assets/apple-touch-icon-180.png",
+];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
   self.skipWaiting();
