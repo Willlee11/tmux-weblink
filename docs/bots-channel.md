@@ -259,6 +259,7 @@ bot_diff({ botId }) → { stat, patch? }
 - `bot_stop` 级联（父 → 子 → 孙），与 T3 的 `assertStoppable` 同构
 - 子 bot 的 `runtimeMode` 不得超过父（D8）；提升需要显式的人为操作
 - 子 bot 启动时注入 **dispatch preamble**（`botId`/`taskId`/汇报方式/停止方式），否则它不知道要调 `bot_done`
+- 子 bot 进入终态时，hub 会自动把结果摘要作为 **follow-up 消息**推给父 bot（父 busy 时排队，父已被 stop/delete 时跳过），父不需要轮询 `bot_wait`
 
 ---
 

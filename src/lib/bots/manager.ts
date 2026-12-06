@@ -122,6 +122,8 @@ export class BotManager {
 	private streaming = new Set<string>();
 	/** Pi's pending queues, so a client that reconnects gets the current state. */
 	private queues = new Map<string, { steering: string[]; followUp: string[] }>();
+	/** Bots whose stop is in flight: their children must not report back "stopped". */
+	private stopping = new Set<string>();
 	/** Per-bot throughput tracker (same maths as pi-open-tui's footer). */
 	private telemetry = new Map<string, TelemetryTracker>();
 	/** Last known context footprint per bot, seeded from the session file. */
@@ -677,27 +679,39 @@ export class BotManager {
 	async input(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[]): Promise<void> {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
-		// Pi may exit once a turn settles, so a finished bot is revived from its
-		// session file on the next message instead of failing with "not running".
-		if (!this.runtimes.has(id)) {
-			this.resume(id);
-			const deadline = Date.now() + 10_000;
-			while (!this.runtimes.has(id) && Date.now() < deadline) {
-				await new Promise((resolve) => setTimeout(resolve, 150));
-			}
-		}
-		const rpc = this.runtimes.get(id);
-		if (!rpc) {
-			const status = this.store.getInstance(id)?.status;
-			throw new Error(
-				status === 'queued'
-					? 'bot is queued behind other bots in this project; send again once it starts'
-					: 'bot is still starting; send again in a moment',
-			);
-		}
+		await this.ensureRuntime(id);
 		const at = new Date().toISOString();
 		const stored = (images ?? []).map((image) => this.storeImage(id, image)).filter((image): image is { src: string; mimeType: string } => image !== null);
 		this.emit(id, { type: 'user', text, at, ...(stored.length ? { images: stored } : {}) });
+		await this.deliver(id, text, mode, images);
+	}
+
+	/** Revive a bot whose process exited (Pi exits after a turn settles). */
+	private async ensureRuntime(id: string): Promise<void> {
+		if (this.runtimes.has(id)) return;
+		this.resume(id);
+		const deadline = Date.now() + 10_000;
+		while (!this.runtimes.has(id) && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		}
+		if (this.runtimes.has(id)) return;
+		const status = this.store.getInstance(id)?.status;
+		throw new Error(
+			status === 'queued'
+				? 'bot is queued behind other bots in this project; send again once it starts'
+				: 'bot is still starting; send again in a moment',
+		);
+	}
+
+	/**
+	 * Send a prompt to a bot without recording a `user` event: used for messages the
+	 * hub writes itself (a child reporting to its parent), where a human bubble would
+	 * misrepresent who spoke.
+	 */
+	private async deliver(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[]): Promise<void> {
+		const rpc = this.runtimes.get(id);
+		if (!rpc) throw new Error('bot is not running');
+		const inst = this.store.getInstance(id);
 		const command: Record<string, unknown> = { type: 'prompt', message: text };
 		if (images?.length) {
 			command.images = images.map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }));
@@ -705,7 +719,7 @@ export class BotManager {
 		// A message written while the bot is working steers the current run: Pi queues
 		// it for after the running turn's tool calls instead of starting a second run
 		// (which it would reject). Passing the behavior while idle is harmless.
-		const busy = this.streaming.has(id) || BUSY_STATUSES.includes(inst.status);
+		const busy = this.streaming.has(id) || (inst ? BUSY_STATUSES.includes(inst.status) : false);
 		if (mode === 'follow_up') command.streamingBehavior = 'followUp';
 		else if (mode === 'steer' || busy) command.streamingBehavior = 'steer';
 		try {
@@ -721,6 +735,30 @@ export class BotManager {
 			throw error;
 		}
 	}
+
+	/**
+	 * A child finished: hand the result to the parent bot so it can integrate it
+	 * without polling bot_wait. A busy parent gets it as a follow-up (after its
+	 * current turn), an idle one is resumed and prompted.
+	 */
+	private notifyParentOfChild(inst: BotInstance, status: BotStatus, error?: string): void {
+		const parentId = inst.parentBotId;
+		if (!parentId) return;
+		const parent = this.store.getInstance(parentId);
+		// The parent called stop/delete, so it already knows.
+		if (!parent || TERMINAL_STATUSES.includes(parent.status) || this.stopping.has(parentId)) return;
+		const label = status === 'completed' ? '完成' : status === 'failed' ? '失败' : '被停止';
+		const summary = inst.lastText ? inst.lastText.trim().slice(0, 700) : '';
+		const text = [
+			`子 bot「${inst.title}」${label}${error ? `：${error}` : ''}。`,
+			summary ? `结果摘要：\n${summary}` : '（没有文本结果）',
+			`需要完整内容时用 bot_result({ botId: "${inst.id}" })；更多细节用 bot_status。`,
+		].join('\n');
+		void this.deliver(parentId, text, this.streaming.has(parentId) ? 'follow_up' : undefined).catch(() => {
+			/* parent not reachable right now; the notice + bot_wait still cover it */
+		});
+	}
+
 
 	/** Drop Pi's queued steering / follow-up messages and return their text. */
 	async clearQueue(id: string): Promise<string[]> {
@@ -752,6 +790,7 @@ export class BotManager {
 	stop(id: string, cascade = true): void {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
+		this.stopping.add(id);
 		if (cascade) for (const child of this.children(id)) this.stop(child.id, true);
 		try {
 			this.runtimes.get(id)?.kill();
@@ -763,6 +802,7 @@ export class BotManager {
 		this.clearQueueState(id);
 		this.expireApprovals(id, 'The bot was stopped before this was answered.');
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
+		this.stopping.delete(id);
 		this.pump();
 	}
 
@@ -1003,6 +1043,7 @@ export class BotManager {
 				text: `Sub-bot ${status}: ${inst.title}${error ? ` — ${error}` : ''}`,
 				at: new Date().toISOString(),
 			});
+			this.notifyParentOfChild(inst, status, error);
 		}
 		if (TERMINAL_STATUSES.includes(status)) this.pump();
 	}
