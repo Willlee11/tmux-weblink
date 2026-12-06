@@ -959,7 +959,8 @@ self.addEventListener("fetch", (e) => {
 			// after regular entries so browsing stays readable.
 			dirs.sort(fsEntryCmp);
 			files.sort(fsEntryCmp);
-			return c.json({ dirs, files, path: dirPath });
+			// `home` lets the sidebar render "~" instead of an absolute path.
+			return c.json({ dirs, files, path: dirPath, home });
 		} catch {
 			return c.json({ dirs: [], files: [] });
 		}

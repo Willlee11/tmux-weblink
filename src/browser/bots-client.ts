@@ -849,6 +849,10 @@ function withActive(fn: (id: string) => Promise<unknown>): void {
 }
 
 function closeBot(): void {
+	// The Files tab closes the chat view; remember where the bot lived so the file
+	// browser can still start in that folder.
+	const closing = activeBot();
+	if (closing) (window as any).__lastBotPath = closing.projectPath;
 	state.activeId = null;
 	renderedItems = [];
 	stickToBottom = true;
@@ -1887,6 +1891,8 @@ export function initBots(): void {
 	buildView();
 	wireSettingsEntries();
 	(window as any).__openBot = openBot;
+	// The Files tab starts in the folder of whatever the user is looking at.
+	(window as any).__activeBotPath = (): string | null => activeBot()?.projectPath ?? null;
 	// Clicking a terminal session leaves the bots view.
 	document.addEventListener(
 		'click',

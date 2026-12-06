@@ -353,6 +353,10 @@ function renderSidebarPayload(data: { recent?: { name: string; attached?: boolea
 	sidebarContent.innerHTML = '<button class="new-session-sidebar-btn" id="ns-btn">+ New Session</button>';
 
 	const sessions = data.recent || [];
+	for (const session of sessions as { name?: string; path?: string }[]) {
+		if (session?.name && session?.path) sessionPaths.set(session.name, session.path);
+	}
+	if (data.home) fileHome = data.home;
 
 		// Local machine group header. On a hub page it is the current machine;
 		// inside an agent page space it links back to the hub root.
@@ -498,6 +502,94 @@ function escHtml(s: string): string {
 // ── Files mode ──
 
 let fsRoots: string[] = [];
+/** Home directory as reported by /api/fs/list, used to render ~ in crumbs. */
+let fileHome = '';
+/** Session name -> working directory, remembered from the sidebar payload. */
+const sessionPaths = new Map<string, string>();
+const FILES_LAST_KEY = 'tmux-web-files-dir';
+const FILES_HISTORY_KEY = 'tmux-web-files-history';
+
+function rememberFilesDir(dir: string): void {
+	if (!dir) return;
+	try {
+		localStorage.setItem(FILES_LAST_KEY, dir);
+		const previous: string[] = JSON.parse(localStorage.getItem(FILES_HISTORY_KEY) || '[]');
+		const next = [dir, ...previous.filter((entry) => entry !== dir)].slice(0, 8);
+		localStorage.setItem(FILES_HISTORY_KEY, JSON.stringify(next));
+	} catch {
+		/* private mode */
+	}
+}
+
+function readStoredFilesDir(): string {
+	try {
+		return localStorage.getItem(FILES_LAST_KEY) || '';
+	} catch {
+		return '';
+	}
+}
+
+function readFilesHistory(): string[] {
+	try {
+		const raw = JSON.parse(localStorage.getItem(FILES_HISTORY_KEY) || '[]') as unknown;
+		return Array.isArray(raw) ? raw.filter((entry): entry is string => typeof entry === 'string') : [];
+	} catch {
+		return [];
+	}
+}
+
+/** The bot the user is chatting with, else the selected session's directory. */
+function contextDirPath(): string {
+	const botPath = (window as any).__activeBotPath?.();
+	if (typeof botPath === 'string' && botPath) return botPath;
+	const lastBotPath = (window as any).__lastBotPath;
+	if (typeof lastBotPath === 'string' && lastBotPath) return lastBotPath;
+	if (currentSession) {
+		const known = sessionPaths.get(currentSession);
+		if (known) return known;
+	}
+	return '';
+}
+
+function contextLabel(): string {
+	if ((window as any).__activeBotPath?.()) return 'This bot';
+	if ((window as any).__lastBotPath) return 'Last bot';
+	return 'This session';
+}
+
+/** Directories worth offering below the current one, most recent first. */
+function recentDirs(current: string): string[] {
+	const out: string[] = [];
+	const push = (dir: string | undefined): void => {
+		if (!dir || dir === current || out.includes(dir)) return;
+		out.push(dir);
+	};
+	for (const bot of ((window as any).__botsSnapshot || []) as { projectPath?: string }[]) push(bot.projectPath);
+	for (const dir of readFilesHistory()) push(dir);
+	for (const dir of sessionPaths.values()) push(dir);
+	return out.slice(0, 6);
+}
+
+function displayDir(dir: string): string {
+	if (fileHome && (dir === fileHome || dir.startsWith(fileHome + '/'))) return `~${dir.slice(fileHome.length)}`;
+	return dir;
+}
+
+/** Clickable path segments, each pointing at an absolute directory. */
+function crumbsFor(dir: string): { label: string; path: string }[] {
+	if (!dir) return [];
+	const home = fileHome;
+	const underHome = Boolean(home) && (dir === home || dir.startsWith(home + '/'));
+	const rest = underHome ? dir.slice(home.length) : dir;
+	const parts = rest.split('/').filter(Boolean);
+	if (underHome) {
+		return [
+			{ label: '~', path: home },
+			...parts.map((part, index) => ({ label: part, path: `${home}/${parts.slice(0, index + 1).join('/')}` })),
+		];
+	}
+	return [{ label: '/', path: '/' }, ...parts.map((part, index) => ({ label: part, path: `/${parts.slice(0, index + 1).join('/')}` }))];
+}
 let gitStatusCache: {
 	repoRoot: string | null;
 	branch: string | null;
@@ -894,42 +986,173 @@ async function openBotCreator(dirPath: string): Promise<void> {
 }
 
 /** "+" affordance on a folder row: create a bot with this directory as its project. */
-function addBotCreateButton(row: HTMLElement, dirPath: string): void {
+/** "New session or bot in this folder" menu, anchored to anything. */
+function openFolderMenu(anchor: HTMLElement, dirPath: string): void {
+	toggleOverlayMenu({
+		anchor,
+		label: `Add to ${displayDir(dirPath)}`,
+		items: [
+			{
+				icon: 'terminal',
+				label: 'New tmux session',
+				detail: `in ${displayDir(dirPath)}`,
+				onSelect: () => (window as any).__openNewSessionModal?.(dirPath),
+			},
+			{
+				icon: 'agents',
+				label: 'New bot',
+				detail: `in ${displayDir(dirPath)}`,
+				onSelect: () => void openBotCreator(dirPath),
+			},
+		],
+	});
+}
+
+/** Row action button that opens the folder menu. */
+function addFolderMenuButton(row: HTMLElement, dirPath: string): void {
 	const btn = document.createElement('button');
 	btn.className = 'file-tree-bot-btn';
+	btn.type = 'button';
 	btn.innerHTML = icon('add', 'width="12" height="12"');
-	btn.title = `Create bot in ${dirPath}`;
-	btn.setAttribute('aria-label', `Create bot in ${dirPath}`);
+	btn.title = `New session or bot in ${displayDir(dirPath)}`;
+	btn.setAttribute('aria-label', `New session or bot in ${dirPath}`);
+	btn.setAttribute('aria-haspopup', 'menu');
+	btn.setAttribute('aria-expanded', 'false');
 	btn.addEventListener('click', (event) => {
 		event.preventDefault();
 		event.stopPropagation();
-		void openBotCreator(dirPath);
+		openFolderMenu(btn, dirPath);
 	});
 	row.appendChild(btn);
 }
 
 function renderFileRoots() {
 	fsRoots = shellCfg.fsRoots || [];
-	if (fsRoots.length === 0) {
-		if (currentSession) {
-			loadFileDirForSession(currentSession);
-			return;
-		}
-		// No configured roots: browse the user's home, which the server resolves
-		// for an empty path. Keeps the Files view (and its "create bot here"
-		// action) usable without any setup.
-		loadFileDir('');
+	// Context first: the folder of the bot you are chatting with, then the
+	// selected session, then wherever you were last. The landing list (context,
+	// recent, roots) is one tap away via the folder button in the header.
+	const context = contextDirPath();
+	if (context) {
+		void loadFileDir(context);
 		return;
 	}
-	sidebarContent.innerHTML = '';
-	for (const root of fsRoots) {
-		const el = document.createElement('div');
-		el.className = 'file-tree-item';
-		el.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" class="file-icon"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg> ${escHtml(root)}`;
-		el.addEventListener('click', () => loadFileDir(root));
-		addBotCreateButton(el, root);
-		sidebarContent.appendChild(el);
+	if (currentSession) {
+		void loadFileDirForSession(currentSession);
+		return;
 	}
+	const remembered = readStoredFilesDir();
+	if (remembered) {
+		void loadFileDir(remembered);
+		return;
+	}
+	renderFilesLanding();
+}
+
+/** Sticky path bar: browse-all, breadcrumbs and "jump to the current folder". */
+function filesHeader(dir: string): HTMLElement {
+	const head = document.createElement('div');
+	head.className = 'files-head';
+
+	const browse = document.createElement('button');
+	browse.className = 'files-icon-btn';
+	browse.type = 'button';
+	browse.title = 'Browse folders (current, recent, roots)';
+	browse.setAttribute('aria-label', 'Browse folders');
+	browse.innerHTML = icon('folder', 'width="15" height="15"');
+	browse.addEventListener('click', () => renderFilesLanding());
+	head.appendChild(browse);
+
+	const crumbs = document.createElement('div');
+	crumbs.className = 'files-crumbs';
+	if (!dir) {
+		const label = document.createElement('span');
+		label.className = 'files-crumb';
+		label.textContent = 'Folders';
+		crumbs.appendChild(label);
+	} else {
+		const trail = crumbsFor(dir);
+		trail.forEach((crumb, index) => {
+			if (index > 0) {
+				const sep = document.createElement('span');
+				sep.className = 'files-sep';
+				sep.textContent = '/';
+				crumbs.appendChild(sep);
+			}
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = 'files-crumb';
+			button.textContent = crumb.label;
+			button.title = crumb.path;
+			button.addEventListener('click', () => void loadFileDir(crumb.path));
+			crumbs.appendChild(button);
+		});
+	}
+	head.appendChild(crumbs);
+
+	const actions = document.createElement('div');
+	actions.className = 'files-actions';
+	const locate = document.createElement('button');
+	locate.className = 'files-icon-btn files-locate';
+	locate.type = 'button';
+	const target = contextDirPath();
+	locate.disabled = !target;
+	locate.title = target ? `Go to the ${contextLabel().replace('This ', '')} folder (${displayDir(target)})` : 'No bot or session selected';
+	locate.setAttribute('aria-label', 'Go to the current bot or session folder');
+	locate.innerHTML = icon('pin-outline', 'width="15" height="15"');
+	locate.addEventListener('click', () => {
+		const next = contextDirPath();
+		if (next) void loadFileDir(next);
+	});
+	actions.appendChild(locate);
+	head.appendChild(actions);
+	return head;
+}
+
+/** Landing page: the current folder, recent folders and the configured roots. */
+function renderFilesLanding(): void {
+	currentFileDir = '';
+	sidebarContent.innerHTML = '';
+	sidebarContent.appendChild(filesHeader(''));
+
+	const context = contextDirPath();
+	if (context) {
+		sidebarContent.appendChild(filesGroupLabel(contextLabel()));
+		sidebarContent.appendChild(filesDirRow(context, 'current'));
+	}
+	const recent = recentDirs(context);
+	if (recent.length > 0) {
+		sidebarContent.appendChild(filesGroupLabel('Recent'));
+		for (const dir of recent) sidebarContent.appendChild(filesDirRow(dir));
+	}
+	sidebarContent.appendChild(filesGroupLabel('Roots'));
+	const roots = fsRoots.length > 0 ? fsRoots : [fileHome || '~', '/'];
+	for (const root of roots) sidebarContent.appendChild(filesDirRow(root));
+}
+
+function filesGroupLabel(text: string): HTMLElement {
+	const label = document.createElement('div');
+	label.className = 'files-group-label';
+	label.textContent = text;
+	return label;
+}
+
+function filesDirRow(dir: string, hint?: string): HTMLElement {
+	const row = document.createElement('div');
+	row.className = 'file-tree-item';
+	row.title = dir;
+	const name = document.createElement('span');
+	name.textContent = displayDir(dir).split('/').filter(Boolean).pop() || dir;
+	row.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" class="file-icon"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg>`;
+	row.appendChild(name);
+	if (hint) {
+		const badge = document.createElement('span');
+		badge.className = 'file-tree-path';
+		badge.textContent = hint;
+		row.appendChild(badge);
+	}
+	row.addEventListener('click', () => void loadFileDir(dir));
+	addFolderMenuButton(row, dir);
+	return row;
 }
 
 async function loadFileDirForSession(session: string) {
@@ -956,24 +1179,42 @@ async function loadFileDir(dirPath: string) {
 
 	try {
 		const res = await fetch(apiPath('/api/fs/list?path=' + encodeURIComponent(dirPath)));
+		if (!res.ok) {
+			// A remembered or stale path (deleted, or no longer readable) should not
+			// strand the view: offer the landing list instead.
+			renderFilesLanding();
+			return;
+		}
 		const data = await res.json();
+		if (typeof data.home === 'string' && data.home) fileHome = data.home;
 		const here = typeof data.path === 'string' && data.path ? data.path : dirPath;
-		if (here) currentFileDir = here;
+		if (here) {
+			currentFileDir = here;
+			rememberFilesDir(here);
+		}
 		await gitPromise; // ensure git status is loaded
 		sidebarContent.innerHTML = '';
+		sidebarContent.appendChild(filesHeader(here));
 
 		if (here) {
 			const createRow = document.createElement('div');
 			createRow.className = 'file-tree-item file-tree-create-bot';
-			createRow.innerHTML = `<span class="file-tree-bot-plus">${icon('add', 'width="11" height="11"')}</span> Create bot in this folder`;
-			createRow.title = `Create bot in ${here}`;
-			createRow.addEventListener('click', () => void openBotCreator(here));
+			createRow.innerHTML = `<span class="file-tree-bot-plus">${icon('add', 'width="11" height="11"')}</span> New session or bot here`;
+			createRow.title = `New session or bot in ${here}`;
+			createRow.setAttribute('role', 'button');
+			createRow.setAttribute('aria-haspopup', 'menu');
+			createRow.addEventListener('click', () => openFolderMenu(createRow, here));
 			sidebarContent.appendChild(createRow);
 		}
 
 		// Update header git and sidebar git
 		updateHeaderGit(gitStatusCache);
-		sidebarContent.innerHTML += renderGitBranch();
+		const branchHtml = renderGitBranch();
+		if (branchHtml) {
+			const holder = document.createElement('div');
+			holder.innerHTML = branchHtml;
+			while (holder.firstChild) sidebarContent.appendChild(holder.firstChild);
+		}
 
 		// Parent dir link
 		const parent = getParentDir(here || dirPath);
@@ -996,7 +1237,7 @@ async function loadFileDir(dirPath: string) {
 				el.className = 'file-tree-item';
 				el.innerHTML = `<svg viewBox="0 0 24 24" fill="currentColor" class="file-icon"><path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg> ${escHtml(name)}`;
 				el.addEventListener('click', () => loadFileDir(d));
-				addBotCreateButton(el, d);
+				addFolderMenuButton(el, d);
 				sidebarContent.appendChild(el);
 			}
 		} else {

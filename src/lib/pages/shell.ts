@@ -221,6 +221,57 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-info { font-size: var(--text-xs); color: var(--panel-muted); padding: 12px; line-height: 1.5; }
   .file-tree-info code { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); padding: 2px 6px; border-radius: 4px; }
 
+  /* ── Files view: sticky path bar + landing groups ── */
+  .files-head {
+    position: sticky; top: 0; z-index: 6;
+    display: flex; align-items: center; gap: 6px;
+    margin: -8px -8px 6px; padding: 6px 8px;
+    background: color-mix(in srgb, var(--page-bg) 92%, var(--panel-bg));
+    border-bottom: 1px solid var(--panel-border);
+    backdrop-filter: blur(8px);
+  }
+  .files-crumbs {
+    display: flex; align-items: center; gap: 2px;
+    flex: 1 1 auto; min-width: 0; overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .files-crumbs::-webkit-scrollbar { display: none; }
+  .files-crumb {
+    flex: 0 0 auto; border: none; background: none;
+    color: var(--panel-muted); font: inherit;
+    font-size: 11.5px; font-family: var(--font-mono);
+    padding: 3px 5px; border-radius: 6px; white-space: nowrap;
+    cursor: pointer; touch-action: manipulation;
+  }
+  button.files-crumb:hover { color: var(--panel-accent); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .files-crumb:last-child { color: var(--page-fg); }
+  .files-sep { color: var(--panel-muted); opacity: 0.45; font-size: 10px; flex: 0 0 auto; }
+  .files-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+  .files-icon-btn {
+    width: 26px; height: 26px; flex: 0 0 auto;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid var(--panel-border); border-radius: 7px;
+    background: var(--page-bg); color: var(--panel-muted);
+    cursor: pointer; touch-action: manipulation;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .files-icon-btn:hover { color: var(--panel-accent); border-color: var(--panel-accent); }
+  .files-icon-btn:disabled { opacity: 0.35; cursor: default; }
+  .files-icon-btn:disabled:hover { color: var(--panel-muted); border-color: var(--panel-border); }
+  .files-group-label {
+    padding: 10px 10px 4px; font-size: 10px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--panel-muted);
+  }
+  .file-tree-item .file-tree-path {
+    margin-left: auto; padding-left: 8px; flex: 0 1 auto;
+    font-size: 10px; color: var(--panel-muted); font-family: var(--font-mono);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  @media (pointer: coarse) {
+    .files-icon-btn { width: 40px; height: 40px; }
+    .files-crumb { padding: 8px 6px; }
+  }
+
   .file-tree-item .file-tree-bot-btn {
     margin-left: auto; flex: 0 0 auto;
     display: inline-flex; align-items: center; justify-content: center;
