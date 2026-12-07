@@ -20,7 +20,13 @@ import type {
 import { TERMINAL_STATUSES } from './types.js';
 
 const MAX_DEPTH = 4;
+/** First paint of a chat: the newest few events, older pages load on demand. */
+const INITIAL_PAGE = 20;
 const MAX_CONCURRENT_PER_PROJECT = 8;
+/** Pi's reasoning budget levels, cheapest first. */
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** Ceiling for one replay read, so paging back cannot pull in an unbounded log. */
+const MAX_REPLAY_READ = 400_000;
 
 /** Statuses in which a new message must steer the run instead of starting one. */
 const BUSY_STATUSES: BotInstance['status'][] = ['starting', 'running', 'waiting_input', 'waiting_approval'];
@@ -153,15 +159,17 @@ export class BotManager {
 			}
 			if (changed) this.store.saveInstance(inst);
 			if (interrupted) {
-				// Silence is the worst part of a restart: say what happened and what to do.
+				// Silence is the worst part of a restart: say what happened and that
+				// the bot is being brought back up automatically.
 				const at = new Date().toISOString();
 				this.emit(inst.id, { type: 'status', status: 'stale', at });
 				this.emit(inst.id, {
 					type: 'notice',
 					level: 'warn',
-					text: 'The hub restarted while this bot was running, so it is paused. Press Resume or send a message to continue from its session.',
+					text: 'The hub restarted while this bot was running; it is resuming automatically.',
 					at,
 				});
+				this.resume(inst.id);
 			}
 		}
 	}
@@ -213,6 +221,8 @@ export class BotManager {
 		isolation?: 'shared' | 'worktree';
 		parentBotId?: string;
 		runtimeMode?: BotInstance['runtimeMode'];
+		brief?: string;
+		task?: string;
 	}): BotInstance {
 		const template = this.getTemplate(input.templateId);
 		if (!template) throw new Error(`unknown template: ${input.templateId}`);
@@ -267,6 +277,8 @@ export class BotManager {
 			createdAt: now,
 			updatedAt: now,
 			model: template.manifest.model,
+			brief: input.brief,
+			task: input.task,
 		};
 		mkdirSync(this.store.sessionsDir(id), { recursive: true, mode: 0o700 });
 		this.store.saveInstance(inst);
@@ -349,6 +361,28 @@ export class BotManager {
 			const current = this.store.getInstance(inst.id);
 			if (!current || current.status !== 'starting' || this.streaming.has(inst.id)) return;
 			if (!this.runtimes.has(inst.id)) return;
+			const brief = current.brief;
+			if (brief) {
+				const at = new Date().toISOString();
+				this.emit(inst.id, { type: 'user', text: brief, at });
+				void this.deliver(inst.id, brief)
+					.then(() => {
+						const latest = this.store.getInstance(inst.id);
+						if (latest && latest.brief === brief) {
+							latest.brief = undefined;
+							this.store.saveInstance(latest);
+						}
+					})
+					.catch((error) => {
+						this.emit(inst.id, {
+							type: 'notice',
+							level: 'error',
+							text: `Failed to deliver initial brief: ${error instanceof Error ? error.message : String(error)}`,
+							at: new Date().toISOString(),
+						});
+					});
+				return;
+			}
 			this.setStatus(inst.id, 'idle');
 		}, 5000);
 		readyTimer.unref?.();
@@ -601,6 +635,43 @@ export class BotManager {
 		this.emit(botId, { type: 'notice', level: 'info', text: `Approval mode: ${mode}`, at: new Date().toISOString() });
 	}
 
+	/**
+	 * Switch the model at runtime (Pi applies `set_model` without a restart) and
+	 * remember it on the instance so a future resume materializes the same one.
+	 */
+	async setModel(id: string, provider: string, modelId: string): Promise<{ provider: string; id: string; thinking?: string }> {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		if (!provider || !modelId) throw new Error('provider and modelId are required');
+		if (/pro/i.test(modelId)) throw new Error('the pro model is disabled');
+		const rpc = this.runtimes.get(id);
+		if (rpc) await rpc.request({ type: 'set_model', provider, modelId }, 30_000);
+		const model = { ...(inst.model || {}), provider, id: modelId };
+		inst.model = model;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return { provider: model.provider, id: model.id, ...(model.thinking ? { thinking: model.thinking } : {}) };
+	}
+
+	/**
+	 * Set how much the model is allowed to think (Pi's `set_thinking_level`). Applied
+	 * to the running process and remembered on the instance for the next resume.
+	 */
+	async setThinking(id: string, level: string): Promise<{ provider?: string; id?: string; thinking?: string }> {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const normalised = String(level || '').trim().toLowerCase();
+		if (!(THINKING_LEVELS as readonly string[]).includes(normalised)) {
+			throw new Error(`thinking level must be one of ${THINKING_LEVELS.join(', ')}`);
+		}
+		const rpc = this.runtimes.get(id);
+		if (rpc) await rpc.request({ type: 'set_thinking_level', level: normalised }, 30_000);
+		inst.model = { ...(inst.model || {}), thinking: normalised };
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return inst.model;
+	}
+
 	/** Close pending requests when their run ends: nobody can answer them any more. */
 	private expireApprovals(botId: string, note = 'The run ended before this was answered.'): void {
 		const map = this.approvals.get(botId);
@@ -676,9 +747,13 @@ export class BotManager {
 		}
 	}
 
-	async input(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[]): Promise<void> {
+	async input(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[], task?: string): Promise<void> {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
+		// A message that comes with a task replaces what the bot is working on, so the
+		// title can stay the role name. Recorded before the user event, so the header
+		// shows the new task together with that message.
+		if (typeof task === 'string' && task.trim()) this.setTask(id, task.trim());
 		await this.ensureRuntime(id);
 		const at = new Date().toISOString();
 		const stored = (images ?? []).map((image) => this.storeImage(id, image)).filter((image): image is { src: string; mimeType: string } => image !== null);
@@ -738,15 +813,16 @@ export class BotManager {
 
 	/**
 	 * A child finished: hand the result to the parent bot so it can integrate it
-	 * without polling bot_wait. A busy parent gets it as a follow-up (after its
+	 * without polling. A busy parent gets it as a follow-up (after its
 	 * current turn), an idle one is resumed and prompted.
 	 */
 	private notifyParentOfChild(inst: BotInstance, status: BotStatus, error?: string): void {
 		const parentId = inst.parentBotId;
 		if (!parentId) return;
 		const parent = this.store.getInstance(parentId);
-		// The parent called stop/delete, so it already knows.
-		if (!parent || TERMINAL_STATUSES.includes(parent.status) || this.stopping.has(parentId)) return;
+		// Skip a parent that is being stopped or already failed/cancelled; a
+		// completed parent is resumed below so it can integrate the result.
+		if (!parent || ['failed', 'cancelled'].includes(parent.status) || this.stopping.has(parentId)) return;
 		const label = status === 'completed' ? '完成' : status === 'failed' ? '失败' : '被停止';
 		const summary = inst.lastText ? inst.lastText.trim().slice(0, 700) : '';
 		const text = [
@@ -754,9 +830,14 @@ export class BotManager {
 			summary ? `结果摘要：\n${summary}` : '（没有文本结果）',
 			`需要完整内容时用 bot_result({ botId: "${inst.id}" })；更多细节用 bot_status。`,
 		].join('\n');
-		void this.deliver(parentId, text, this.streaming.has(parentId) ? 'follow_up' : undefined).catch(() => {
-			/* parent not reachable right now; the notice + bot_wait still cover it */
-		});
+		void (async () => {
+			try {
+				await this.ensureRuntime(parentId);
+				await this.deliver(parentId, text, this.streaming.has(parentId) ? 'follow_up' : undefined);
+			} catch {
+				/* parent not reachable right now; the notice still covers it */
+			}
+		})();
 	}
 
 
@@ -804,6 +885,25 @@ export class BotManager {
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
 		this.stopping.delete(id);
 		this.pump();
+	}
+
+	/** Replace what the bot is currently working on (an empty string clears it). */
+	setTask(id: string, task: string): void {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		inst.task = task;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+	}
+
+	renameBot(id: string, title: string): BotInstance {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		if (!title) throw new Error('title is required');
+		inst.title = title;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return inst;
 	}
 
 	resume(id: string): void {
@@ -860,35 +960,16 @@ export class BotManager {
 		return { botId: id, status: inst.status, text: inst.lastText || '', title: inst.title };
 	}
 
-	async waitFor(ids: string[], timeoutMs = 45_000): Promise<unknown> {
-		const deadline = Date.now() + Math.min(timeoutMs, 45_000);
-		const pending = new Set(ids);
-		while (Date.now() < deadline) {
-			const finished = [...pending].filter((id) => {
-				const inst = this.store.getInstance(id);
-				return !inst || TERMINAL_STATUSES.includes(inst.status);
-			});
-			if (finished.length) {
-				return { bots: finished.map((id) => this.result(id)) };
-			}
-			await new Promise((resolve) => setTimeout(resolve, 250));
-		}
-		return {
-			timeout: true,
-			bots: ids.map((id) => {
-				const inst = this.store.getInstance(id);
-				return { botId: id, status: inst?.status || 'missing', title: inst?.title };
-			}),
-		};
-	}
-
 	// ── sockets & events plumbing ───────────────────────────────────────────
 	attachSocket(id: string, ws: WebSocket): void {
 		if (!this.sockets.has(id)) this.sockets.set(id, new Set());
 		this.sockets.get(id)!.add(ws);
 		const inst = this.store.getInstance(id);
 		ws.send(JSON.stringify({ type: 'snapshot', bot: inst, approvals: this.listApprovals().filter((a) => a.botId === id) }));
-		for (const event of this.replayEvents(id, 900)) ws.send(JSON.stringify(event));
+		// One batched frame instead of hundreds of sends: the client folds the replay
+		// into its state and paints once, so a refresh does not look like the whole
+		// conversation being retyped.
+		ws.send(JSON.stringify({ type: 'replay', events: this.replayEvents(id, INITIAL_PAGE), at: new Date().toISOString() }));
 		// Sent last: the stored log may end with a queue that the runtime already
 		// drained (or that died with a previous hub), and replaying it would leave a
 		// permanent "queued" banner.
@@ -990,8 +1071,31 @@ export class BotManager {
 	 * Events for a (re)connecting client, without the streaming deltas: they are
 	 * live-only and, in older logs, outnumbered real events ~99:1.
 	 */
-	replayEvents(id: string, limit: number): BotEvent[] {
-		return this.store.readEvents(id, limit).filter((event) => event.type !== 'delta');
+	/**
+	 * A page of stored events, newest-last, `offset` events back from the end.
+	 * Deltas are live-only, and they outnumber real events by orders of magnitude,
+	 * so the window is cut AFTER filtering: read a tail, filter it, and widen the
+	 * tail until the window fits or the whole log has been read.
+	 */
+	replayEvents(id: string, limit: number, offset = 0): BotEvent[] {
+		const take = Math.max(0, Math.floor(limit));
+		const back = Math.max(0, Math.floor(offset));
+		if (take === 0) return [];
+		const want = take + back;
+		let raw = Math.max(want * 8, 400);
+		for (;;) {
+			const cap = Math.min(raw, MAX_REPLAY_READ);
+			const events = this.store.readEvents(id, cap);
+			const filtered = events.filter((event) => event.type !== 'delta');
+			if (filtered.length >= want) return filtered.slice(filtered.length - want, filtered.length - back);
+			if (events.length < cap || cap === MAX_REPLAY_READ) {
+				// The log has been read through: hand back whatever still precedes the
+				// client's window (empty means "this was the beginning").
+				const end = Math.max(0, filtered.length - back);
+				return filtered.slice(Math.max(0, end - take), end);
+			}
+			raw *= 2;
+		}
 	}
 
 	private broadcast(id: string, event: BotEvent): void {

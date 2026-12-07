@@ -13,9 +13,10 @@ export const ORCHESTRATION_TOOLS = [
 	'bot_list',
 	'bot_status',
 	'bot_message',
-	'bot_wait',
 	'bot_result',
 	'bot_stop',
+	'bot_delete',
+	'bot_rename',
 	'bot_approvals',
 	'bot_approve',
 ];
@@ -189,7 +190,7 @@ export async function buildCatalog(): Promise<Catalog> {
 	if (modelOut) {
 		for (const line of modelOut.split(/\r?\n/)) {
 			const m = /^(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(yes|no)\s+(yes|no)\s*$/.exec(line.trim());
-			if (m) models.push({ provider: m[1], model: m[2], context: m[3], thinking: m[5] === 'yes', images: m[6] === 'yes' });
+			if (m && !/pro/i.test(m[2])) models.push({ provider: m[1], model: m[2], context: m[3], thinking: m[5] === 'yes', images: m[6] === 'yes' });
 		}
 	}
 	return {

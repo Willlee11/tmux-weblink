@@ -74,6 +74,9 @@ export type BotInstance = {
 	model?: { provider?: string; id?: string; thinking?: string };
 	lastError?: string;
 	lastText?: string;
+	brief?: string;
+	/** What the bot is working on right now; `title` stays the stable role name. */
+	task?: string;
 };
 
 export type ApprovalKind = 'tool' | 'question';

@@ -111,6 +111,8 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 				isolation: body.isolation === 'worktree' ? 'worktree' : 'shared',
 				parentBotId: typeof body.parentBotId === 'string' ? body.parentBotId : undefined,
 				runtimeMode: body.runtimeMode,
+				brief: typeof body.brief === 'string' ? body.brief : undefined,
+				task: typeof body.task === 'string' ? body.task : undefined,
 			});
 			return c.json(created, 201);
 		} catch (error) {
@@ -140,6 +142,7 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 			items.map((inst) => ({
 				id: inst.id,
 				title: inst.title,
+				task: inst.task,
 				status: inst.status,
 				projectPath: inst.projectPath,
 				parentBotId: inst.parentBotId,
@@ -161,20 +164,14 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	});
 
 	app.post('/api/bots/message', anyAuth, async (c) => {
-		const body = await c.req.json().catch(() => ({})) as { botId?: string; text?: string; mode?: string };
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; text?: string; mode?: string; task?: string };
 		if (!body.botId || typeof body.text !== 'string') return c.json({ error: 'botId and text are required' }, 400);
 		try {
-			await manager.input(body.botId, body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined);
+			await manager.input(body.botId, body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined, undefined, typeof body.task === 'string' ? body.task : undefined);
 			return c.json({ ok: true });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
-	});
-
-	app.post('/api/bots/wait', anyAuth, async (c) => {
-		const body = await c.req.json().catch(() => ({})) as { botIds?: string[]; timeoutMs?: number };
-		if (!Array.isArray(body.botIds) || body.botIds.length === 0) return c.json({ error: 'botIds is required' }, 400);
-		return c.json(await manager.waitFor(body.botIds, typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined));
 	});
 
 	app.post('/api/bots/result', anyAuth, async (c) => {
@@ -193,6 +190,36 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		try {
 			manager.stop(body.botId, body.cascade !== false);
 			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/delete', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; cascade?: boolean; parentBotId?: string };
+		if (!body.botId) return c.json({ error: 'botId is required' }, 400);
+		if (c.req.header('x-bots-token') === manager.token) {
+			const target = manager.getBot(body.botId);
+			if (!target || target.parentBotId !== body.parentBotId) return c.json({ error: 'can only delete your own child bots' }, 403);
+		}
+		try {
+			manager.deleteBot(body.botId, body.cascade !== false);
+			return c.json({ ok: true });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/rename', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { botId?: string; title?: string; parentBotId?: string };
+		if (typeof body.botId !== 'string' || !body.botId) return c.json({ error: 'botId is required' }, 400);
+		if (typeof body.title !== 'string' || !body.title.trim()) return c.json({ error: 'title is required' }, 400);
+		if (c.req.header('x-bots-token') === manager.token) {
+			const target = manager.getBot(body.botId);
+			if (!target || target.parentBotId !== body.parentBotId) return c.json({ error: 'can only rename your own child bots' }, 403);
+		}
+		try {
+			return c.json(manager.renameBot(body.botId, body.title));
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
@@ -222,8 +249,10 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 
 	app.get('/api/bots/:id/events', userOnly(), (c) => {
 		const limit = Number(c.req.query('limit')) || 400;
+		// `offset` pages backwards from the tail: 0 is the newest window.
+		const offset = Math.max(0, Number(c.req.query('offset')) || 0);
 		// Deltas are live-only; including them made the replay cover ~1 message.
-		return c.json(manager.replayEvents(c.req.param('id'), limit));
+		return c.json(manager.replayEvents(c.req.param('id'), limit, offset));
 	});
 
 	app.post('/api/bots/:id/input', userOnly(), async (c) => {
@@ -307,6 +336,29 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		try {
 			manager.setRuntimeMode(c.req.param('id'), mode);
 			return c.json({ ok: true, mode });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/model', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { provider?: unknown; modelId?: unknown };
+		if (typeof body.provider !== 'string' || !body.provider.trim()) return c.json({ error: 'provider is required' }, 400);
+		if (typeof body.modelId !== 'string' || !body.modelId.trim()) return c.json({ error: 'modelId is required' }, 400);
+		try {
+			const model = await manager.setModel(c.req.param('id'), body.provider, body.modelId);
+			return c.json({ ok: true, model });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/thinking', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { level?: unknown };
+		if (typeof body.level !== 'string' || !body.level.trim()) return c.json({ error: 'level is required' }, 400);
+		try {
+			const model = await manager.setThinking(c.req.param('id'), body.level);
+			return c.json({ ok: true, model });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}

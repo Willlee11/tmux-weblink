@@ -200,7 +200,21 @@ function sessionGroupLabel(path: string, allPaths: string[], home?: string): str
 
 // Local sessions clustered by working directory: one header per path (showing
 // only the short tail, full path in the title) with plain session-name rows.
-type SidebarBot = { id: string; title: string; projectPath: string; status: string; parentBotId?: string };
+type SidebarBot = { id: string; title: string; projectPath: string; status: string; parentBotId?: string; updatedAt?: string };
+
+/** Where bots-client.ts records "the user has opened this bot". */
+const BOT_SEEN_KEY = 'tmuxweb.botSeen.';
+
+/** Epoch ms of the last time this bot was opened, or 0 when never. */
+function botSeenAt(id: string): number {
+	try {
+		const raw = localStorage.getItem(`${BOT_SEEN_KEY}${id}`);
+		const at = raw ? Date.parse(raw) : NaN;
+		return Number.isFinite(at) ? at : 0;
+	} catch {
+		return 0;
+	}
+}
 
 const BOT_STATUS_COLOR: Record<string, string> = {
 	running: 'var(--panel-success)',
@@ -211,6 +225,19 @@ const BOT_STATUS_COLOR: Record<string, string> = {
 	failed: 'var(--panel-danger, #e5534b)',
 };
 
+/**
+ * A finished bot is worth a glance: brown (the same accent the chat uses for
+ * "completed") until the user opens it, grey afterwards. Everything else keeps the
+ * plain status colour, so a running bot stays green.
+ */
+function botStatusColor(bot: SidebarBot): string {
+	if (bot.status === 'completed') {
+		const updated = bot.updatedAt ? Date.parse(bot.updatedAt) : NaN;
+		return Number.isFinite(updated) && updated <= botSeenAt(bot.id) ? 'var(--panel-muted)' : 'var(--panel-accent)';
+	}
+	return BOT_STATUS_COLOR[bot.status] ?? 'var(--panel-muted)';
+}
+
 function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	const row = document.createElement('div');
 	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}`;
@@ -219,7 +246,7 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	row.title = `Bot · ${bot.status.replace(/_/g, ' ')}${bot.parentBotId ? ' · sub-bot' : ''} · ${bot.projectPath}`;
 	// The state colours the bot glyph itself: a 6px dot on the far right was easy
 	// to miss, while the icon is already the row's anchor.
-	row.style.setProperty('--bot-status', BOT_STATUS_COLOR[bot.status] ?? 'var(--panel-muted)');
+	row.style.setProperty('--bot-status', botStatusColor(bot));
 	row.innerHTML = `${icon('bot', 'class="bot-icon"')}<span>${escHtml(bot.title)}</span>`;
 	row.addEventListener('click', (event) => {
 		event.stopPropagation();

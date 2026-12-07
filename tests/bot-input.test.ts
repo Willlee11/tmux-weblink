@@ -96,14 +96,15 @@ describe('BotManager.input', () => {
 		expect(queues.at(-1)).toMatchObject({ steering: [], followUp: [] });
 	});
 
-	it('announces why a bot was paused by a hub restart', () => {
+	it('resumes a bot automatically after a hub restart', () => {
 		// A running bot at startup means the previous hub died mid-run.
 		const inst = makeInstance('running');
 		manager.store.saveInstance(inst);
 		new BotManager(0);
 		const events = manager.store.readEvents(inst.id, 50);
-		expect(manager.store.getInstance(inst.id)?.status).toBe('stale');
+		// The bot is marked stale, then immediately resumed: it no longer stays paused.
 		expect(events.some((event) => event.type === 'status' && event.status === 'stale')).toBe(true);
+		expect(events.some((event) => event.type === 'status' && event.status === 'queued')).toBe(true);
 		const notice = events.find((event) => event.type === 'notice');
 		expect(notice && notice.type === 'notice' ? notice.text : '').toMatch(/hub restarted/i);
 	});

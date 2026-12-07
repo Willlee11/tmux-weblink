@@ -899,6 +899,13 @@ export function renderShell(cfg: ShellConfig): string {
   .bots-view-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--panel-border); flex-shrink: 0; }
   .bv-title { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
   .bv-title-text { font-family: var(--font-mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* What the bot is doing right now: one muted line that yields to the title. */
+  .bv-task {
+    flex: 0 1 auto; min-width: 0; max-width: 38%;
+    font-size: 11.5px; color: var(--panel-muted);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .bv-task[hidden] { display: none; }
   /* A pill carries the run state (colour + word); the template and path live in
      its tooltip so the header stays one row on a phone. */
   .bv-status {
@@ -908,6 +915,10 @@ export function renderShell(cfg: ShellConfig): string {
     border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
     background: color-mix(in srgb, currentColor 12%, transparent);
   }
+  /* A child bot's pill also links back to its parent, so it reads as clickable. */
+  .bv-status-link { cursor: pointer; touch-action: manipulation; }
+  .bv-status-link:hover,
+  .bv-status-link:focus-visible { text-decoration: underline; background: color-mix(in srgb, currentColor 20%, transparent); }
   .bv-actions { display: flex; gap: 6px; flex-shrink: 0; align-items: center; }
   /* Inbox icon with a count badge, same geometry as the other header icons. */
   .bv-inbox-btn { position: relative; }
@@ -927,17 +938,24 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-resume:disabled { opacity: 0.5; }
   .bots-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: var(--panel-muted); }
 
-  /* Sub-bot strip above the transcript: what this bot spawned, tap to open. */
+  /* Sub-bot strip above the transcript: what this bot spawned, tap to open.
+     Always exactly one row: extra sub-bots scroll sideways instead of pushing the
+     transcript down. */
   .bv-children {
-    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+    overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
     padding: 6px 12px; border-bottom: 1px solid var(--panel-border);
     background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 40%);
     flex-shrink: 0;
   }
+  /* A sideways swipe should scroll the strip, not paint a bar over it. */
+  .bv-children::-webkit-scrollbar { display: none; }
   .bv-children[hidden] { display: none; }
-  .bv-children-label { font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--panel-muted); }
+  .bv-children-label { flex: 0 0 auto; font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--panel-muted); }
   .bv-child {
-    display: inline-flex; align-items: center; gap: 5px;
+    display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
     padding: 2px 8px; border-radius: 999px;
     border: 1px solid var(--panel-border); background: var(--page-bg);
     color: var(--page-fg); font: inherit; font-size: 11px; cursor: pointer;
@@ -948,6 +966,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
   .bv-child.needs { border-color: color-mix(in srgb, #e0a23c 55%, var(--panel-border)); }
   .bv-children-needs {
+    flex: 0 0 auto;
     padding: 2px 9px; border-radius: 999px; cursor: pointer;
     border: 1px solid color-mix(in srgb, #e0a23c 55%, transparent);
     background: color-mix(in srgb, #e0a23c 12%, transparent);
@@ -979,14 +998,6 @@ export function renderShell(cfg: ShellConfig): string {
     box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
   }
   .bv-jump[hidden] { display: none; }
-  .bv-earlier {
-    align-self: center; margin: 4px 0 10px;
-    padding: 6px 14px; min-height: 36px;
-    border: 1px solid var(--panel-border); border-radius: 999px;
-    background: var(--panel-bg); color: var(--panel-muted);
-    font: inherit; font-size: 11.5px; cursor: pointer; touch-action: manipulation;
-  }
-  .bv-earlier:hover { color: var(--panel-accent); border-color: var(--panel-accent); }
   .bv-jump:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-msg { max-width: min(860px, 100%); font-size: 13px; line-height: 1.55; }
   /* A message the hub has not echoed yet. */
@@ -1003,8 +1014,6 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-thinking div {
     white-space: pre-wrap; border-left: 2px solid var(--panel-border);
     padding-left: 8px; margin-top: 4px;
-    /* A long reasoning trace scrolls instead of pushing the answer off-screen. */
-    max-height: 40vh; overflow-y: auto; overscroll-behavior: contain;
   }
 
   /* ── Rendered markdown in a message ── */
@@ -1199,6 +1208,26 @@ export function renderShell(cfg: ShellConfig): string {
   @keyframes bv-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
   .bv-tele-meta { color: var(--panel-muted); }
   .bv-tele-meta:empty { display: none; }
+  /* Model badge: short name only, and it is a picker, so it reads as clickable. */
+  .bv-tele-model {
+    color: var(--panel-accent); cursor: pointer; border-radius: 4px; padding: 0 1px;
+    white-space: nowrap;
+  }
+  .bv-tele-model:hover { text-decoration: underline; }
+  .bv-tele-model:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: 1px; }
+  .bv-tele-model[hidden] { display: none; }
+  /* Opens upwards from the strip: the composer wrapper is the anchor. */
+  .bv-model-menu {
+    left: 12px; right: 12px; top: auto; bottom: 100%; width: auto;
+    max-height: 46vh; overflow-y: auto;
+  }
+  /* Model rows are one line of text, so they skip the icon column. */
+  .bv-model-menu .bv-menu-item { grid-template-columns: minmax(0, 1fr); }
+  /* Group heading inside a menu: "Model" / "Thinking". */
+  .bv-menu-label {
+    padding: 6px 9px 2px; font-size: 10px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--panel-muted); cursor: default;
+  }
   .bv-tele-ctx { margin-left: auto; color: var(--panel-muted); }
   .bv-tele-ctx[hidden] { display: none; }
   .bots-composer { display: flex; gap: 4px; padding: 6px 8px; align-items: stretch; }
@@ -1309,17 +1338,24 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-menu-item { padding: 12px 10px; }
     .bv-menu-text b { font-size: 13.5px; }
     .bv-menu-text span { font-size: 12px; }
-    /* Sub-bot strip above the transcript: what this bot spawned, tap to open. */
+    /* Sub-bot strip above the transcript: what this bot spawned, tap to open.
+     Always exactly one row: extra sub-bots scroll sideways instead of pushing the
+     transcript down. */
   .bv-children {
-    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
+    overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
     padding: 6px 12px; border-bottom: 1px solid var(--panel-border);
     background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 40%);
     flex-shrink: 0;
   }
+  /* A sideways swipe should scroll the strip, not paint a bar over it. */
+  .bv-children::-webkit-scrollbar { display: none; }
   .bv-children[hidden] { display: none; }
-  .bv-children-label { font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--panel-muted); }
+  .bv-children-label { flex: 0 0 auto; font-size: 10.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--panel-muted); }
   .bv-child {
-    display: inline-flex; align-items: center; gap: 5px;
+    display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
     padding: 2px 8px; border-radius: 999px;
     border: 1px solid var(--panel-border); background: var(--page-bg);
     color: var(--page-fg); font: inherit; font-size: 11px; cursor: pointer;
@@ -1330,6 +1366,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
   .bv-child.needs { border-color: color-mix(in srgb, #e0a23c 55%, var(--panel-border)); }
   .bv-children-needs {
+    flex: 0 0 auto;
     padding: 2px 9px; border-radius: 999px; cursor: pointer;
     border: 1px solid color-mix(in srgb, #e0a23c 55%, transparent);
     background: color-mix(in srgb, #e0a23c 12%, transparent);
@@ -1355,7 +1392,6 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-attach-btn { width: 44px; min-height: 44px; }
     .bv-attach-chip img { width: 64px; height: 64px; }
     .bv-suggest-item { padding: 12px 10px; }
-    .bv-earlier { min-height: 44px; }
     .bv-queue { padding: 8px 10px; }
     .bots-telemetry { padding: 0 10px 2px; font-size: 11px; }
     .bv-queue-clear { min-height: 36px; }

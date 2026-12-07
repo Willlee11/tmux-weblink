@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, appendFileSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, appendFileSync, copyFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { getDataRoot } from '../state-paths.js';
@@ -177,13 +177,60 @@ export class BotStore {
 		}
 	}
 
-	readEvents(id: string, limit = 2000): BotEvent[] {
+	/**
+	 * The newest `limit` events, optionally skipping `offset` events counted back
+	 * from the end (`offset = 0` is the tail). Paging uses this so the transcript
+	 * can be read backwards a page at a time.
+	 */
+	readEvents(id: string, limit = 2000, offset = 0): BotEvent[] {
 		const file = path.join(this.instanceDir(id), 'events.jsonl');
 		if (!existsSync(file)) return [];
-		const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
-		const slice = lines.slice(-limit);
+		const take = Math.max(0, Math.floor(limit));
+		if (take === 0) return [];
+		const back = Math.max(0, Math.floor(offset));
+		const size = statSync(file).size;
+		if (size === 0) return [];
+
+		// Read only the tail instead of the whole (potentially tens-of-MB) log:
+		// walk backwards in fixed-size blocks until we have at least `needed` complete
+		// lines or hit the start of the file. The first line of the earliest block may
+		// be partial; one extra newline guarantees `needed` complete lines even then,
+		// and the window slice below drops it.
+		const needed = take + back;
+		const blockSize = 64 * 1024;
+		const chunks: Buffer[] = [];
+		let end = size;
+		let newlines = 0;
+		for (;;) {
+			const start = Math.max(0, end - blockSize);
+			const length = end - start;
+			const buf = Buffer.alloc(length);
+			const fd = openSync(file, 'r');
+			let total = 0;
+			try {
+				while (total < length) {
+					const n = readSync(fd, buf, total, length - total, start + total);
+					if (n <= 0) break;
+					total += n;
+				}
+			} finally {
+				closeSync(fd);
+			}
+			const chunk = total === length ? buf : buf.subarray(0, total);
+			chunks.unshift(chunk);
+			for (let i = chunk.indexOf(0x0a); i !== -1; i = chunk.indexOf(0x0a, i + 1)) newlines++;
+			if (start === 0 || newlines >= needed + 1) break;
+			end = start;
+		}
+
+		const lines = Buffer.concat(chunks).toString('utf8').split('\n').filter(Boolean);
+		// `lines` is the tail we managed to read, so the window is measured from its
+		// end; hitting the head of the file just clamps the window to what exists.
+		const windowEnd = Math.max(0, lines.length - back);
+		const windowStart = Math.max(0, windowEnd - take);
+		const window = lines.slice(windowStart, windowEnd);
 		const out: BotEvent[] = [];
-		for (const line of slice) {
+		for (const line of window) {
 			try {
 				out.push(JSON.parse(line) as BotEvent);
 			} catch {

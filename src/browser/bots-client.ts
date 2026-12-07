@@ -35,7 +35,10 @@ type Bot = {
 	title: string;
 	templateId: string;
 	projectPath: string;
-	model?: { provider?: string; id?: string };
+	/** What the bot is working on now; `title` is the stable role name. */
+	task?: string;
+	/** Provider/model plus Pi's reasoning level (`thinking`: off … max). */
+	model?: { provider?: string; id?: string; thinking?: string };
 	status: string;
 	parentBotId?: string;
 	depth: number;
@@ -92,6 +95,10 @@ const state = {
 	items: new Map<string, Item[]>(),
 	/** Pi's pending steering / follow-up queue, per bot. */
 	queues: new Map<string, { steering: string[]; followUp: string[] }>(),
+	/** Events already folded into the transcript, oldest first, per bot. */
+	eventsAll: new Map<string, Record<string, unknown>[]>(),
+	/** True once the oldest stored event has been loaded: no more paging back. */
+	eventsDone: new Map<string, boolean>(),
 	/** Last streaming rate, last turn summary and context footprint, per bot. */
 	telemetry: new Map<string, {
 		live?: { tps: number | null; stale: boolean } | null;
@@ -119,9 +126,19 @@ const state = {
 let renderedItems: { item: Item; snapshot: Snapshot; node: HTMLElement }[] = [];
 /** False once the reader scrolls up; streaming must not yank them back down. */
 let stickToBottom = true;
-/** A long transcript is rendered tail-first; older messages load on demand. */
-const RENDER_PAGE = 200;
-let renderLimit = RENDER_PAGE;
+/** First paint requests only the newest few events; older pages load on demand. */
+const INITIAL_PAGE = 20;
+/** Size of one page when the reader drags back past the beginning. */
+const PAGE = 20;
+/** Pi's reasoning budget levels, as `set_thinking_level` spells them. */
+const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** One upward gesture must not stack several page loads on top of each other. */
+let loadingEarlier = false;
+/**
+ * Older messages load only because the reader asked for them: a short transcript
+ * sits at scrollTop 0 without any gesture, and that must not pull in a page.
+ */
+let userScrolledUp = false;
 
 /** One in-flight send at a time; the button is disabled meanwhile. */
 let sending = false;
@@ -155,6 +172,22 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 	if (cls) node.className = cls;
 	if (text !== undefined) node.textContent = text;
 	return node;
+}
+
+/** Where we remember "the user has looked at this bot" (see shell-client's sidebar). */
+const BOT_SEEN_KEY = 'tmuxweb.botSeen.';
+
+/**
+ * Mark a bot as read up to its current version, so the sidebar stops flagging it
+ * as an unread completion. Honours the bot's own `updatedAt`: a completion that
+ * arrives after this call still counts as unread.
+ */
+function markBotSeen(id: string, updatedAt?: string): void {
+	try {
+		localStorage.setItem(`${BOT_SEEN_KEY}${id}`, updatedAt || new Date().toISOString());
+	} catch {
+		/* private mode / quota: the row just keeps its "unread" colour */
+	}
 }
 
 function statusColor(status: string): string {
@@ -269,13 +302,7 @@ function renderSidebar(): void {
 		(badge as HTMLElement).style.display = pending ? 'inline-block' : 'none';
 		badge.textContent = String(pending);
 	}
-	const count = document.getElementById('bv-inbox-count');
-	if (count) {
-		count.textContent = pending ? String(pending) : '';
-		count.hidden = pending === 0;
-	}
-	const inboxButton = document.getElementById('bv-inbox');
-	if (inboxButton) setInboxLabel(inboxButton, pending);
+	syncNeedsYou(pending);
 	renderChildren();
 	(window as any).__botsSnapshot = state.bots;
 	(window as any).__refreshSidebar?.();
@@ -290,13 +317,124 @@ function formatTokens(value: number): string {
 	return `${(value / 1_000_000).toFixed(1)}M`;
 }
 
-/** Context window for the bot's model, as the catalog spells it (e.g. "1M"). */
-function contextWindowLabel(): string {
+/** Model the active bot runs: the live runtime first, the stored instance after a restart. */
+function activeModel(): { provider: string; id: string } | null {
 	const running = state.activeId ? state.telemetry.get(state.activeId)?.model : undefined;
 	const model = running ?? activeBot()?.model;
-	if (!model?.provider || !model.id) return '';
+	if (!model?.provider || !model.id) return null;
+	return { provider: model.provider, id: model.id };
+}
+
+/** Context window for the bot's model, as the catalog spells it (e.g. "1M"). */
+function contextWindowLabel(): string {
+	const model = activeModel();
+	if (!model) return '';
 	const match = state.catalog?.models.find((entry) => entry.provider === model.provider && entry.model === model.id);
 	return match?.context ?? '';
+}
+
+/**
+ * Open/close the model picker under the badge. The list comes from the catalog,
+ * which already filters out the disabled pro model.
+ */
+function toggleModelMenu(open?: boolean): void {
+	const menu = document.getElementById('bv-model-menu');
+	if (!menu) return;
+	const badge = document.querySelector('.bv-tele-model');
+	const next = open ?? menu.hidden;
+	if (!next) {
+		menu.hidden = true;
+		badge?.setAttribute('aria-expanded', 'false');
+		return;
+	}
+	const models = state.catalog ? state.catalog.models.filter((entry) => !/pro/i.test(entry.model)) : null;
+	if (!models) {
+		// The catalog loads in the background; fetch it once, then open the picker.
+		void ensureCatalog()
+			.then(() => toggleModelMenu(true))
+			.catch((error) => pushItem({ kind: 'notice', level: 'error', text: error instanceof Error ? error.message : String(error) }));
+		return;
+	}
+	if (models.length === 0) {
+		pushItem({ kind: 'notice', level: 'warn', text: 'No selectable models were reported by Pi.' });
+		return;
+	}
+	const current = activeModel();
+	const currentThinking = activeBot()?.model?.thinking ?? '';
+	menu.textContent = '';
+	const heading = (text: string): HTMLElement => el('div', 'bv-menu-label', text);
+	menu.appendChild(heading('Model'));
+	for (const entry of models) {
+		const item = el('button', 'bv-menu-item');
+		item.type = 'button';
+		item.setAttribute('role', 'menuitemradio');
+		const active = Boolean(current && current.provider === entry.provider && current.id === entry.model);
+		item.classList.toggle('active', active);
+		item.setAttribute('aria-checked', active ? 'true' : 'false');
+		item.innerHTML =
+			`<span class="bv-menu-text"><b>${escapeHtml(entry.provider)}/${escapeHtml(entry.model)}</b>${entry.context ? `<span>${escapeHtml(entry.context)} context</span>` : ''}</span>`;
+		item.onclick = (event) => {
+			event.stopPropagation();
+			toggleModelMenu(false);
+			if (!active) void switchModel(entry.provider, entry.model);
+		};
+		menu.appendChild(item);
+	}
+	// The model decides what runs; the thinking level decides how hard it thinks.
+	menu.appendChild(heading('Thinking'));
+	for (const level of THINKING_LEVELS) {
+		const item = el('button', 'bv-menu-item');
+		item.type = 'button';
+		item.setAttribute('role', 'menuitemradio');
+		const active = currentThinking === level;
+		item.classList.toggle('active', active);
+		item.setAttribute('aria-checked', active ? 'true' : 'false');
+		item.innerHTML = `<span class="bv-menu-text"><b>${level}</b></span>`;
+		item.onclick = (event) => {
+			event.stopPropagation();
+			toggleModelMenu(false);
+			if (!active) void switchThinking(level);
+		};
+		menu.appendChild(item);
+	}
+	menu.hidden = false;
+	badge?.setAttribute('aria-expanded', 'true');
+}
+
+/** Pi applies the level to the running process; the hub stores it for the next resume. */
+async function switchThinking(level: string): Promise<void> {
+	const id = state.activeId;
+	if (!id) return;
+	setComposerError(null);
+	try {
+		await api(`/api/bots/${id}/thinking`, { method: 'POST', body: JSON.stringify({ level }) });
+		const bot = activeBot();
+		if (bot) bot.model = { ...(bot.model || {}), thinking: level };
+		renderTelemetry();
+		pushItem({ kind: 'notice', level: 'info', text: `Thinking: ${level}` });
+	} catch (error) {
+		setComposerError(error instanceof Error ? error.message : String(error));
+	}
+}
+
+/** Pi applies set_model to the running process; the hub also stores it for the next resume. */
+async function switchModel(provider: string, modelId: string): Promise<void> {
+	const id = state.activeId;
+	if (!id) return;
+	setComposerError(null);
+	try {
+		await api(`/api/bots/${id}/model`, { method: 'POST', body: JSON.stringify({ provider, modelId }) });
+		const current = state.telemetry.get(id) ?? {};
+		current.model = { provider, id: modelId };
+		state.telemetry.set(id, current);
+		const bot = activeBot();
+		// Switching the model keeps the reasoning budget the user picked.
+		if (bot) bot.model = { ...(bot.model || {}), provider, id: modelId };
+		renderTelemetry();
+		pushItem({ kind: 'notice', level: 'info', text: `Model: ${provider}/${modelId}` });
+	} catch (error) {
+		setComposerError(error instanceof Error ? error.message : String(error));
+	}
 }
 
 function renderTelemetry(): void {
@@ -305,8 +443,9 @@ function renderTelemetry(): void {
 	const entry = state.activeId ? state.telemetry.get(state.activeId) : undefined;
 	const tps = bar.querySelector('.bv-tele-tps') as HTMLElement | null;
 	const meta = bar.querySelector('.bv-tele-meta') as HTMLElement | null;
+	const modelEl = bar.querySelector('.bv-tele-model') as HTMLElement | null;
 	const ctx = bar.querySelector('.bv-tele-ctx') as HTMLElement | null;
-	if (!tps || !meta || !ctx) return;
+	if (!tps || !meta || !modelEl || !ctx) return;
 
 	const live = entry?.live;
 	const turn = entry?.turn;
@@ -335,6 +474,21 @@ function renderTelemetry(): void {
 	} else {
 		ctx.hidden = true;
 	}
+	// The badge doubles as the picker, so it needs a model to show.
+	const model = activeModel();
+	if (model) {
+		hasContent = true;
+		modelEl.hidden = false;
+		const thinking = activeBot()?.model?.thinking;
+		// "deepseek-flash · high": what runs and how hard it thinks, in one glance.
+		modelEl.textContent = thinking ? `${model.id} · ${thinking}` : model.id;
+		const label = `${model.provider}/${model.id}${thinking ? ` · thinking ${thinking}` : ''} · click to switch model`;
+		modelEl.title = label;
+		modelEl.setAttribute('aria-label', label);
+	} else {
+		modelEl.hidden = true;
+		modelEl.textContent = '';
+	}
 	bar.hidden = !hasContent;
 }
 
@@ -347,7 +501,18 @@ function renderChildren(): void {
 	strip.textContent = '';
 	strip.hidden = kids.length === 0;
 	if (kids.length === 0) return;
-	const running = kids.filter((bot) => ['running', 'starting', 'waiting_input', 'waiting_approval', 'queued'].includes(bot.status)).length;
+	// The strip is a single line, so the bots that matter have to come first: the
+	// ones still working, then the recently touched ones. Sorted on a copy - the
+	// sidebar renders state.bots in its own order.
+	const active = (status: string): boolean => ['running', 'waiting_approval', 'waiting_input', 'starting', 'queued'].includes(status);
+	const touchedAt = (bot: Bot): number => {
+		const parsed = bot.updatedAt ? Date.parse(bot.updatedAt) : NaN;
+		return Number.isFinite(parsed) ? parsed : 0;
+	};
+	const ordered = [...kids].sort(
+		(a, b) => Number(!active(a.status)) - Number(!active(b.status)) || touchedAt(b) - touchedAt(a),
+	);
+	const running = kids.filter((bot) => active(bot.status)).length;
 	const needsByBot = new Map<string, number>();
 	for (const approval of state.approvals) needsByBot.set(approval.botId, (needsByBot.get(approval.botId) ?? 0) + 1);
 	const needs = kids.reduce((sum, kid) => sum + (needsByBot.get(kid.id) ?? 0), 0);
@@ -360,7 +525,7 @@ function renderChildren(): void {
 		needsButton.onclick = () => void openInbox();
 		strip.appendChild(needsButton);
 	}
-	for (const kid of kids) {
+	for (const kid of ordered) {
 		const row = el('button', 'bv-child');
 		row.type = 'button';
 		row.title = `${kid.title} · ${kid.status} · depth ${kid.depth}`;
@@ -373,11 +538,18 @@ function renderChildren(): void {
 	}
 }
 
-/** Accessible name and tooltip carry the count; the badge shows it visually. */
-function setInboxLabel(button: HTMLElement, pending: number): void {
-	const label = pending > 0 ? `Needs you (${pending})` : 'Needs you';
-	button.title = pending > 0 ? `${pending} request${pending === 1 ? '' : 's'} waiting for you` : 'Nothing waiting for you';
-	button.setAttribute('aria-label', label);
+/**
+ * The inbox lives in the overflow menu now, so the count rides in its label:
+ * "Needs you (3)". Zero keeps the plain label.
+ */
+function syncNeedsYou(pending: number): void {
+	const item = document.getElementById('bv-needs-you');
+	if (!item) return;
+	const label = item.querySelector('.bv-menu-text b');
+	if (label) label.textContent = pending > 0 ? `Needs you (${pending})` : 'Needs you';
+	const hint = pending > 0 ? `${pending} request${pending === 1 ? '' : 's'} waiting for you` : 'Nothing waiting for you';
+	item.title = hint;
+	item.setAttribute('aria-label', pending > 0 ? `Needs you (${pending})` : 'Needs you');
 }
 
 function wireSettingsEntries(): void {
@@ -413,9 +585,25 @@ function buildView(): void {
 	dot.id = 'bv-dot';
 	const title = el('span', 'bv-title-text');
 	title.id = 'bv-title';
+	// The current task rides next to the title (the title itself is the role name).
+	const task = el('span', 'bv-task');
+	task.id = 'bv-task';
+	task.hidden = true;
 	const status = el('span', 'bv-status');
 	status.id = 'bv-status';
-	titleWrap.append(dot, title, status);
+	// Bound once: a child bot's state pill is the way back to its parent.
+	status.onclick = () => {
+		const parentId = activeBot()?.parentBotId;
+		if (parentId) void openBot(parentId);
+	};
+	status.onkeydown = (event) => {
+		const parentId = activeBot()?.parentBotId;
+		if (!parentId) return;
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		void openBot(parentId);
+	};
+	titleWrap.append(dot, title, task, status);
 	const actions = el('div', 'bv-actions');
 	const modeWrap = el('div', 'bv-mode');
 	const modeBtn = el('button', 'bv-mode-btn');
@@ -475,14 +663,6 @@ function buildView(): void {
 	};
 	resumeBtn.hidden = true;
 
-	// Inbox icon with a count badge: same shape as the mode and overflow buttons.
-	const inbox = el('button', 'bv-icon-btn bv-inbox-btn');
-	inbox.id = 'bv-inbox';
-	inbox.type = 'button';
-	setInboxLabel(inbox, 0);
-	inbox.innerHTML = `${icon('inbox', 'width="16" height="16"')}<span class="bv-inbox-badge" id="bv-inbox-count" hidden></span>`;
-	inbox.onclick = () => void openInbox();
-
 	// One overflow sheet holds everything occasional or destructive, so the bar stays
 	// a single row on a phone and nothing hides behind a sideways scroll.
 	const moreBtn = el('button', 'bv-icon-btn');
@@ -538,10 +718,15 @@ function buildView(): void {
 			void refresh(true);
 		});
 	});
-	moreMenu.append(allowAll, resume, stop, el('div', 'bv-menu-sep'), del);
+	const needsYou = menuItem('', 'inbox', 'Needs you', () => void openInbox());
+	needsYou.id = 'bv-needs-you';
+	needsYou.title = 'Requests from any bot that are waiting for you';
+	// First entry: occasional but important, and it no longer earns header space.
+	moreMenu.append(needsYou, allowAll, resume, stop, el('div', 'bv-menu-sep'), del);
 
 	const setMoreMenuOpen = (open: boolean): void => {
 		if (open) setModeMenuOpen(false);
+		if (open) syncNeedsYou(state.approvals.length);
 		moreMenu.hidden = !open;
 		moreBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
 	};
@@ -558,7 +743,7 @@ function buildView(): void {
 
 	// No close button: the brand in the app header already returns to the session
 	// list (and picking a session, or opening a file, leaves the chat view).
-	actions.append(modeWrap, resumeBtn, inbox, moreBtn);
+	actions.append(modeWrap, resumeBtn, moreBtn);
 	head.append(titleWrap, actions);
 
 	const children = el('div', 'bv-children');
@@ -583,6 +768,9 @@ function buildView(): void {
 	const syncFollow = (): void => {
 		stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
 		jump.hidden = stickToBottom;
+		// Dragging back to the very beginning pulls in the next page of history, but
+		// only after the reader actually scrolled up: a one-screen chat also sits at 0.
+		if (userScrolledUp && messages.scrollTop < 40) loadEarlierPage();
 	};
 	messages.addEventListener('scroll', syncFollow, { passive: true });
 	// A drag or a wheel is the reader taking over: stop following at once rather
@@ -591,17 +779,23 @@ function buildView(): void {
 		'touchmove',
 		() => {
 			stickToBottom = false;
+			userScrolledUp = true;
 			jump.hidden = messages.scrollHeight - messages.clientHeight < 1;
 		},
 		{ passive: true },
 	);
 	messages.addEventListener(
 		'wheel',
-		() => {
+		(event) => {
 			stickToBottom = false;
+			if (event.deltaY < 0) userScrolledUp = true;
 		},
 		{ passive: true },
 	);
+	// Keyboard readers count as scrolling up too (PageUp / ArrowUp / Home).
+	messages.addEventListener('keydown', (event) => {
+		if (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home') userScrolledUp = true;
+	});
 
 	const composerWrap = el('div', 'bots-composer-wrap');
 	const queueBar = el('div', 'bv-queue');
@@ -693,10 +887,31 @@ function buildView(): void {
 	const telemetryBar = el('div', 'bots-telemetry');
 	telemetryBar.id = 'bv-telemetry';
 	telemetryBar.hidden = true;
+	// The model badge sits first and opens the picker: one click from a reply to
+	// another model, without a restart.
+	const telemetryModel = el('span', 'bv-tele-model');
+	telemetryModel.setAttribute('role', 'button');
+	telemetryModel.tabIndex = 0;
+	telemetryModel.setAttribute('aria-haspopup', 'menu');
+	telemetryModel.setAttribute('aria-expanded', 'false');
+	telemetryModel.hidden = true;
+	telemetryModel.onclick = (event) => {
+		event.stopPropagation();
+		toggleModelMenu();
+	};
+	telemetryModel.onkeydown = (event) => {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		toggleModelMenu();
+	};
+	const modelMenu = el('div', 'bv-menu bv-model-menu');
+	modelMenu.id = 'bv-model-menu';
+	modelMenu.setAttribute('role', 'menu');
+	modelMenu.hidden = true;
 	const telemetryTps = el('span', 'bv-tele-tps');
 	const telemetryMeta = el('span', 'bv-tele-meta');
 	const telemetryCtx = el('span', 'bv-tele-ctx');
-	telemetryBar.append(telemetryTps, telemetryMeta, telemetryCtx);
+	telemetryBar.append(telemetryModel, telemetryTps, telemetryMeta, telemetryCtx);
 	// The field is the whole row: tapping the padding next to it focuses the
 	// textarea too, instead of doing nothing.
 	composer.addEventListener('click', (event) => {
@@ -719,7 +934,14 @@ function buildView(): void {
 		for (const file of files) void addAttachment(file);
 	});
 
-	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar);
+	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu);
+	// Tapping anywhere else dismisses the model picker, like the header menus.
+	document.addEventListener('click', (event) => {
+		const target = event.target as Node | null;
+		if (!target || modelMenu.hidden) return;
+		if (modelMenu.contains(target) || telemetryModel.contains(target)) return;
+		toggleModelMenu(false);
+	});
 
 	view.append(head, children, messages, jump, composerWrap, modeMenu, moreMenu);
 	document.querySelector('.main-area')?.appendChild(view);
@@ -1032,8 +1254,15 @@ function closeBot(): void {
 	// browser can still start in that folder.
 	const closing = activeBot();
 	if (closing) (window as any).__lastBotPath = closing.projectPath;
+	toggleModelMenu(false);
+	if (state.activeId) {
+		state.eventsAll.delete(state.activeId);
+		state.eventsDone.delete(state.activeId);
+	}
 	state.activeId = null;
 	renderedItems = [];
+	loadingEarlier = false;
+	userScrolledUp = false;
 	stickToBottom = true;
 	syncBotsViewport();
 	const view = document.getElementById('bots-view');
@@ -1062,7 +1291,14 @@ function closeBot(): void {
 async function openBot(id: string): Promise<void> {
 	state.activeId = id;
 	saveLastView({ kind: 'bot', id });
+	// Opening a bot counts as reading it: the sidebar colour goes back to grey.
+	markBotSeen(id, activeBot()?.updatedAt);
+	(window as any).__refreshSidebar?.();
 	renderedItems = [];
+	state.eventsAll.delete(id);
+	state.eventsDone.delete(id);
+	loadingEarlier = false;
+	userScrolledUp = false;
 	stickToBottom = true;
 	// A queue cached from a previous runtime must not survive reopening the chat;
 	// telemetry is rebuilt from the replayed events instead.
@@ -1100,10 +1336,12 @@ async function openBot(id: string): Promise<void> {
 	// file holds the conversation, so nothing is lost.
 	const opened = activeBot();
 	if (opened && opened.status === 'stale') {
-		void api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true)).catch(() => {});
+		void api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh()).catch(() => {});
 	}
 	openBotsSocket(id);
-	await refresh(true);
+	// The socket replays the transcript; a deep refresh here fetched and re-rendered
+	// the same 900 events a second time on every open.
+	await refresh();
 	if (!activeBot()) {
 		// The remembered bot was deleted while the app was closed.
 		clearLastView();
@@ -1123,14 +1361,20 @@ function openBotsSocket(id: string): void {
 	state.ws = ws;
 	state.lastSocketAt = Date.now();
 	ws.onmessage = (event) => {
+		// Closing the old socket is asynchronous: a frame from the bot we just left
+		// would otherwise be folded into the new bot's state.
+		if (state.ws !== ws) return;
 		state.lastSocketAt = Date.now();
 		try {
-			handleEvent(JSON.parse(String(event.data)));
+			const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
+			rememberLiveEvent(parsed);
+			handleEvent(parsed);
 		} catch {
 			/* ignore */
 		}
 	};
 	ws.onclose = () => {
+		if (state.ws !== ws) return;
 		if (state.activeId === id) {
 			setTimeout(() => {
 				if (state.activeId === id) recoverBotsSocket();
@@ -1157,7 +1401,14 @@ function recoverBotsSocket(): void {
 	socketHiddenAt = 0;
 	const ws = state.ws;
 	const stale = !ws || ws.readyState !== WebSocket.OPEN || hiddenFor > 10_000 || Date.now() - state.lastSocketAt > 60_000;
-	if (stale) openBotsSocket(id);
+	if (stale) {
+		// The fresh socket replays the transcript itself: replaying over REST here too
+		// rendered the same history twice.
+		openBotsSocket(id);
+		void refresh();
+		return;
+	}
+	// The socket stayed up but may have missed events while hidden: refill from REST.
 	void refresh(true);
 }
 
@@ -1201,13 +1452,42 @@ function updateHeader(): void {
 	const status = document.getElementById('bv-status');
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
 	if (title) title.textContent = bot.title;
+	const taskEl = document.getElementById('bv-task');
+	if (taskEl) {
+		const task = (bot.task || '').trim();
+		taskEl.hidden = task === '';
+		taskEl.textContent = task === '' ? '' : `· ${task}`;
+		if (task) {
+			taskEl.title = `Current task: ${task}`;
+			taskEl.setAttribute('aria-label', `Current task: ${task}`);
+		} else {
+			taskEl.removeAttribute('title');
+			taskEl.removeAttribute('aria-label');
+		}
+	}
 	if (status) {
 		// A pill carries the state itself; the template and path stay in the tooltip
-		// so a phone header keeps one row.
-		status.textContent = STATUS_SHORT[bot.status] ?? bot.status.replace(/_/g, ' ');
+		// so a phone header keeps one row. For a child bot it also leads back to the
+		// parent: same pill, just clickable.
+		const statusWord = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
+		const parent = bot.parentBotId ? state.bots.find((b) => b.id === bot.parentBotId) : undefined;
+		const label = STATUS_SHORT[bot.status] ?? bot.status.replace(/_/g, ' ');
+		status.textContent = parent ? `↑ ${label}` : label;
 		status.dataset.status = bot.status;
 		status.style.color = statusColor(bot.status);
-		status.title = `${bot.status.replace(/_/g, ' ')} · ${bot.templateId} · ${bot.projectPath}`;
+		status.classList.toggle('bv-status-link', Boolean(bot.parentBotId));
+		if (bot.parentBotId) {
+			const parentTitle = parent?.title ?? bot.parentBotId;
+			status.title = `${statusWord} · click to go back to the parent bot: ${parentTitle}`;
+			status.setAttribute('aria-label', `Go back to the parent bot: ${parentTitle}`);
+			status.setAttribute('role', 'link');
+			status.tabIndex = 0;
+		} else {
+			status.title = statusWord;
+			status.removeAttribute('aria-label');
+			status.removeAttribute('role');
+			status.removeAttribute('tabindex');
+		}
 	}
 	const modeButton = document.getElementById('bv-mode-btn') as HTMLButtonElement | null;
 	if (modeButton) setModeButton(modeButton, bot.runtimeMode || 'supervised');
@@ -1269,12 +1549,12 @@ async function setApprovalMode(mode: string): Promise<void> {
 }
 
 // ── transcript ─────────────────────────────────────────────────────────────
-function pushItem(item: Item, botId = state.activeId): void {
+function pushItem(item: Item, botId = state.activeId, silent = false): void {
 	if (!botId) return;
 	const list = state.items.get(botId) || [];
 	list.push(item);
 	state.items.set(botId, list);
-	if (botId === state.activeId) scheduleRender();
+	if (!silent && botId === state.activeId) scheduleRender();
 }
 
 function scheduleRender(): void {
@@ -1443,13 +1723,19 @@ function renderTranscript(): void {
 	const box = document.getElementById('bots-messages');
 	if (!box || !state.activeId) return;
 	if (document.getElementById('bots-view')?.hidden) return;
-	const all = state.items.get(state.activeId) || [];
-	const hidden = Math.max(0, all.length - renderLimit);
-	const items = hidden ? all.slice(hidden) : all;
+	const items = state.items.get(state.activeId) || [];
 	const follow = stickToBottom;
+	// An empty transcript (a fresh bot, or the state right after switching bots)
+	// has nothing to diff against, so it must wipe whatever the previous bot left.
+	if (items.length === 0) {
+		if (box.childElementCount > 0) box.textContent = '';
+		renderedItems = [];
+		ensureToolTimer();
+		return;
+	}
 	// A snapshot event, or a different bot, cannot be patched in place.
 	const structural =
-		items.length < renderedItems.length ||
+		items.length !== renderedItems.length ||
 		items.some((item, index) => renderedItems[index]?.item !== item);
 	if (structural) {
 		box.textContent = '';
@@ -1480,36 +1766,57 @@ function renderTranscript(): void {
 			entry.snapshot = snapshot;
 		}
 	}
-	syncEarlierButton(box, hidden);
 	syncThinkingOpen(box, botIsLive());
 	if (follow) box.scrollTop = box.scrollHeight;
 	ensureToolTimer();
 }
 
-/** One button at the top of the transcript that unfolds older messages. */
-function syncEarlierButton(box: HTMLElement, hidden: number): void {
-	const existing = box.querySelector(':scope > .bv-earlier') as HTMLButtonElement | null;
-	if (hidden === 0) {
-		existing?.remove();
-		return;
-	}
-	const label = `Show earlier messages (${hidden})`;
-	if (existing) {
-		if (existing.textContent !== label) existing.textContent = label;
-		return;
-	}
-	const button = el('button', 'bv-earlier', label);
-	button.type = 'button';
-	button.onclick = () => {
-		// Keep the reader's place: the transcript grows above the viewport.
-		const previousHeight = box.scrollHeight;
-		const previousTop = box.scrollTop;
-		renderLimit += RENDER_PAGE;
-		renderedItems = [];
-		renderTranscript();
-		box.scrollTop = previousTop + (box.scrollHeight - previousHeight);
-	};
-	box.prepend(button);
+/**
+ * Rebuild one bot's transcript from the events cached so far. Silent on purpose:
+ * the caller paints once with the viewport already compensated.
+ */
+function rebuildTranscript(id: string): void {
+	state.items.set(id, []);
+	for (const event of state.eventsAll.get(id) || []) handleEvent(event, true);
+	renderedItems = [];
+	renderTranscript();
+}
+
+/**
+ * Ask the hub for the page of events just before the ones we hold. The offset is
+ * the number of events already loaded, counted back from the end of the log.
+ */
+function loadEarlierPage(): void {
+	const id = state.activeId;
+	if (!id || loadingEarlier || state.eventsDone.get(id)) return;
+	const box = document.getElementById('bots-messages');
+	if (!box) return;
+	const offset = (state.eventsAll.get(id) || []).length;
+	if (offset === 0) return;
+	loadingEarlier = true;
+	void api<Record<string, unknown>[]>(`/api/bots/${id}/events?limit=${PAGE}&offset=${offset}`)
+		.then((older) => {
+			if (state.activeId !== id) return;
+			if (!Array.isArray(older) || older.length === 0) {
+				state.eventsDone.set(id, true);
+				return;
+			}
+			state.eventsAll.set(id, [...older, ...(state.eventsAll.get(id) || [])]);
+			if (older.length < PAGE) state.eventsDone.set(id, true);
+			// Keep the reader's place: the transcript grows above the viewport.
+			const previousHeight = box.scrollHeight;
+			const previousTop = box.scrollTop;
+			rebuildTranscript(id);
+			box.scrollTop = previousTop + (box.scrollHeight - previousHeight);
+		})
+		.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)))
+		.finally(() => {
+			// Reset after the scroll our own resize caused has been dispatched, so one
+			// gesture cannot queue a second page.
+			requestAnimationFrame(() => {
+				loadingEarlier = false;
+			});
+		});
 }
 
 /** A run the hub is actually driving; a tool left open by a dead runtime is frozen. */
@@ -1628,13 +1935,41 @@ function renderApproval(item: Extract<Item, { kind: 'approval' }>): HTMLElement 
 }
 
 // ── websocket events ───────────────────────────────────────────────────────
-function handleEvent(event: Record<string, unknown>): void {
+/**
+ * Fold one hub event into the local state. `silent` updates state only: a batched
+ * replay of hundreds of events must not repaint after each one.
+ */
+function handleEvent(event: Record<string, unknown>, silent = false): void {
 	const type = String(event.type || '');
 	const botId = state.activeId;
 	if (!botId) return;
 	const items = state.items.get(botId) || [];
 	if (type === 'snapshot') {
 		state.items.set(botId, []);
+		// The hub sends the live instance with the snapshot, and the replay that
+		// follows is history: adopt the instance now so the header and sidebar show
+		// the bot as it is, not as it was when the oldest replayed event was written.
+		const bot = event.bot as Partial<Bot> | undefined;
+		if (bot && typeof bot.id === 'string' && typeof bot.status === 'string') {
+			const current = state.bots.find((entry) => entry.id === bot.id);
+			if (current) Object.assign(current, bot);
+			else state.bots.push(bot as Bot);
+			scheduleRender();
+			updateHeader();
+			renderSidebar();
+		}
+	} else if (type === 'replay') {
+		// The hub sends the newest page as one frame; fold it quietly, then paint once.
+		const list = Array.isArray(event.events) ? (event.events as Record<string, unknown>[]) : [];
+		state.eventsAll.set(botId, list);
+		state.eventsDone.set(botId, list.length < INITIAL_PAGE);
+		state.items.set(botId, []);
+		for (const entry of list) handleEvent(entry, true);
+		renderedItems = [];
+		scheduleRender();
+		renderTelemetry();
+		refreshQueue();
+		updateHeader();
 	} else if (type === 'telemetry') {
 		const current = state.telemetry.get(botId) ?? {};
 		if ('live' in event) current.live = event.live as { tps: number | null; stale: boolean } | null;
@@ -1649,44 +1984,59 @@ function handleEvent(event: Record<string, unknown>): void {
 			current.model = { provider: model.provider, id: model.id };
 		}
 		state.telemetry.set(botId, current);
-		renderTelemetry();
+		if (!silent) renderTelemetry();
 	} else if (type === 'queue') {
 		state.queues.set(botId, {
 			steering: Array.isArray(event.steering) ? (event.steering as string[]) : [],
 			followUp: Array.isArray(event.followUp) ? (event.followUp as string[]) : [],
 		});
-		refreshQueue();
+		if (!silent) refreshQueue();
 	} else if (type === 'user') {
 		// A message we just sent: follow it to the bottom even if the reader had
-		// scrolled up while the previous turn streamed.
-		stickToBottom = true;
+		// scrolled up while the previous turn streamed. A silent fold (replay, or
+		// paging history back in) must not yank the viewport around.
+		if (!silent) stickToBottom = true;
 		const images = Array.isArray(event.images)
 			? (event.images as { src?: unknown; mimeType?: unknown }[])
 					.filter((image) => typeof image?.src === 'string')
 					.map((image) => ({ src: String(image.src), mimeType: typeof image.mimeType === 'string' ? image.mimeType : undefined }))
 			: [];
 		const echoText = String(event.text || '');
-		const last = items[items.length - 1];
-		if (last && last.kind === 'user' && last.pending === true && last.text === echoText) {
-			// Our own optimistic bubble confirmed: swap in the stored image URLs.
-			items[items.length - 1] = { kind: 'user', text: echoText, ...(images.length ? { images } : {}) };
+		// Our own optimistic bubble confirmed: swap in the stored image URLs. Search
+		// backwards instead of peeking at the tail, because a queued message can end up
+		// above an assistant bubble that started streaming in between - peeking only at
+		// the last item missed it and pushed the same message a second time.
+		let optimistic = -1;
+		for (let index = items.length - 1; index >= 0; index--) {
+			const item = items[index];
+			if (item.kind === 'user' && item.pending === true && item.text === echoText) {
+				optimistic = index;
+				break;
+			}
+		}
+		if (optimistic >= 0) {
+			items[optimistic] = { kind: 'user', text: echoText, ...(images.length ? { images } : {}) };
 			state.items.set(botId, items);
-			scheduleRender();
+			if (!silent) scheduleRender();
 		} else {
-			pushItem({ kind: 'user', text: echoText, ...(images.length ? { images } : {}) });
+			pushItem({ kind: 'user', text: echoText, ...(images.length ? { images } : {}) }, botId, silent);
 		}
 	} else if (type === 'status') {
-		const bot = activeBot();
-		const next = String(event.status || '');
-		if (bot) bot.status = next || bot.status;
-		if (['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
-			state.queues.delete(botId);
-			refreshQueue();
+		// A replayed status is history: folding it in would leave the header showing
+		// whatever state the bot had when that event was logged.
+		if (!silent) {
+			const bot = activeBot();
+			const next = String(event.status || '');
+			if (bot) bot.status = next || bot.status;
+			if (['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
+				state.queues.delete(botId);
+				refreshQueue();
+			}
+			// The run ending also folds the last thinking block.
+			scheduleRender();
+			updateHeader();
+			void refreshBotsOnly();
 		}
-		// The run ending also folds the last thinking block.
-		scheduleRender();
-		updateHeader();
-		void refreshBotsOnly();
 	} else if (type === 'message') {
 		const message = event.message as Record<string, unknown> | undefined;
 		if (!message) return;
@@ -1704,7 +2054,7 @@ function handleEvent(event: Record<string, unknown>): void {
 			items.push({ kind: 'assistant', text, thinking });
 		}
 		state.items.set(botId, items);
-		scheduleRender();
+		if (!silent) scheduleRender();
 	} else if (type === 'delta') {
 		const kind = String(event.kind || '');
 		const delta = String(event.delta || '');
@@ -1718,7 +2068,7 @@ function handleEvent(event: Record<string, unknown>): void {
 			else if (kind === 'thinking') last.thinking += delta;
 		}
 		state.items.set(botId, items);
-		scheduleRender();
+		if (!silent) scheduleRender();
 	} else if (type === 'tool') {
 		const callId = String(event.callId || '');
 		const existing = items.find((item): item is ToolItem => item.kind === 'tool' && item.callId === callId);
@@ -1747,7 +2097,7 @@ function handleEvent(event: Record<string, unknown>): void {
 			});
 		}
 		state.items.set(botId, items);
-		scheduleRender();
+		if (!silent) scheduleRender();
 	} else if (type === 'approval') {
 		const approval = event.approval as Approval | undefined;
 		if (!approval) return;
@@ -1758,15 +2108,15 @@ function handleEvent(event: Record<string, unknown>): void {
 				item.approval = approval;
 				if (approval.state !== 'pending') item.decided = approval.state === 'allowed' ? 'allowed' : 'denied';
 				state.items.set(botId, records);
-				scheduleRender();
+				if (!silent) scheduleRender();
 				return;
 			}
 		}
 		records.push({ kind: 'approval', approval });
 		state.items.set(botId, records);
-		scheduleRender();
+		if (!silent) scheduleRender();
 	} else if (type === 'notice') {
-		pushItem({ kind: 'notice', level: String(event.level || 'info'), text: String(event.text || '') });
+		pushItem({ kind: 'notice', level: String(event.level || 'info'), text: String(event.text || '') }, botId, silent);
 	}
 }
 
@@ -1792,10 +2142,14 @@ async function refresh(deep = false): Promise<void> {
 		const [bots, approvals] = await Promise.all([api<Bot[]>('/api/bots'), api<Approval[]>('/api/bots/approvals')]);
 		state.bots = bots;
 		state.approvals = approvals;
+		// The open bot is on screen, so it is read: without this a live `updatedAt`
+		// bump would leave the row flagged "unread" while the user stares at it.
+		const open = state.activeId ? bots.find((bot) => bot.id === state.activeId) : undefined;
+		if (open) markBotSeen(open.id, open.updatedAt);
 		renderSidebar();
 		updateHeader();
 		if (deep && state.activeId) {
-			const list = await api<Record<string, unknown>[]>(`/api/bots/${state.activeId}/events?limit=900`);
+			const list = await api<Record<string, unknown>[]>(`/api/bots/${state.activeId}/events?limit=${INITIAL_PAGE}`);
 			replay(list);
 		}
 	} catch (error) {
@@ -1812,11 +2166,30 @@ async function refreshBotsOnly(): Promise<void> {
 	}
 }
 
+/**
+ * Live frames are also logged by the hub, so keeping them makes the cached list
+ * stay a contiguous window ending at the newest event - which is what the paging
+ * offset is measured against. Synthetic frames (telemetry, catch-up partials) are
+ * never in the log and deltas are filtered out of every replay, so they are skipped.
+ */
+function rememberLiveEvent(event: Record<string, unknown>): void {
+	const id = state.activeId;
+	if (!id) return;
+	const list = state.eventsAll.get(id);
+	if (!list) return;
+	const type = String(event.type || '');
+	if (type === 'replay' || type === 'telemetry' || type === 'delta') return;
+	if (type === 'message' && event.partial === true) return;
+	list.push(event);
+}
+
 function replay(events: Record<string, unknown>[]): void {
-	if (!state.activeId) return;
-	state.items.set(state.activeId, []);
-	for (const event of events) handleEvent(event);
-	renderTranscript();
+	const id = state.activeId;
+	if (!id) return;
+	state.eventsAll.set(id, events);
+	state.eventsDone.set(id, events.length < INITIAL_PAGE);
+	// Same quiet fold as the batched WS replay: one paint at the end.
+	rebuildTranscript(id);
 }
 
 // ── modals ─────────────────────────────────────────────────────────────────
