@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { BotManager, PromptImage } from './manager.js';
 import type { BotInstance } from './types.js';
 import { exportBots, importBots, type BotsBundle } from './transfer.js';
-import { checkUpdate, startSelfUpdate } from '../update.js';
+import { checkUpdate, currentVersion, readUpdateState, startSelfUpdate, updateLogFile } from '../update.js';
 
 type Guard = () => MiddlewareHandler;
 
@@ -58,6 +58,11 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	// Lives here because this module already has the user-only guard wired up; the
 	// paths are /api/system/*, not /api/bots/*.
 	app.get('/api/system/update', userOnly(), async (c) => c.json(await checkUpdate()));
+
+	// Progress of a running upgrade: the page polls this while the service restarts.
+	app.get('/api/system/update/status', userOnly(), (c) =>
+		c.json({ state: readUpdateState(), current: currentVersion(), log: updateLogFile() }),
+	);
 
 	app.post('/api/system/update', userOnly(), async (c) => {
 		const body = await c.req.json().catch(() => ({})) as { force?: unknown };

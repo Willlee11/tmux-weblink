@@ -1607,9 +1607,12 @@ async function applyUpdate(): Promise<void> {
 		if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
 		const from = data.source === 'custom' ? ' from npm' : '';
 		setUpdateNote(
-			`Upgrading${data.latest ? ` to ${data.latest}` : ''}${data.source === 'custom' ? from : viaSource(data.source, data.proxy)}… the service restarts by itself in a few seconds.`,
+			`Upgrading${data.latest ? ` to ${data.latest}` : ''}${data.source === 'custom' ? from : viaSource(data.source, data.proxy)}… watching for progress.`,
 			'ok',
 		);
+		// The service is about to restart under us, so watch the state file instead of
+		// waiting for this request to finish.
+		watchUpdateProgress();
 	} catch (error) {
 		setUpdateNote(error instanceof Error ? error.message : String(error), 'error');
 		updateApply.disabled = false;
@@ -1617,8 +1620,96 @@ async function applyUpdate(): Promise<void> {
 	}
 }
 
+// ── upgrade progress ──
+// The upgrade runs detached and restarts the hub, so the page cannot watch the
+// request finish: it polls the state file the installer rewrites.
+
+type UpdateStateView = {
+	state?: { phase?: string; from?: string; to?: string; error?: string; startedAt?: string; finishedAt?: string };
+	current?: string;
+	log?: string;
+};
+
+let statusTimer = 0;
+const STATUS_POLL_MS = 1500;
+const STATUS_GIVE_UP_MS = 3 * 60_000;
+
+function stopStatusPolling(): void {
+	if (!statusTimer) return;
+	window.clearInterval(statusTimer);
+	statusTimer = 0;
+}
+
+/** Render one phase of an in-flight (or just finished) upgrade. */
+function renderUpdateState(view: UpdateStateView): boolean {
+	const phase = view.state?.phase;
+	const to = view.state?.to || '';
+	const log = view.log || '';
+	if (updateVersion && view.current) updateVersion.textContent = `v${view.current}`;
+	if (!phase || phase === 'idle') return false;
+	if (phase === 'installing') {
+		setUpdateNote(`Installing${to ? ` ${to}` : ''}… (this can take a minute)`, 'warn');
+		return true;
+	}
+	if (phase === 'restarting') {
+		setUpdateNote('Restarting the service…', 'warn');
+		return true;
+	}
+	if (phase === 'done') {
+		setUpdateNote(`Upgraded${to ? ` to ${to}` : ''} ✓`, 'ok');
+		if (updateApply) updateApply.hidden = true;
+		if (updateCheck) updateCheck.disabled = false;
+		return false;
+	}
+	if (phase === 'failed') {
+		setUpdateNote(`Upgrade failed: ${view.state?.error || 'unknown error'}. See ${log || 'the update log'}`, 'error');
+		// Give the button back so the user can retry.
+		if (updateApply) updateApply.disabled = false;
+		if (updateCheck) updateCheck.disabled = false;
+		return false;
+	}
+	return false;
+}
+
+/** Poll until the upgrade reports done/failed, or we run out of patience. */
+function watchUpdateProgress(): void {
+	stopStatusPolling();
+	const startedAt = Date.now();
+	statusTimer = window.setInterval(() => {
+		void (async () => {
+			try {
+				const res = await fetch('/api/system/update/status');
+				if (!res.ok) return; // hub is mid-restart; try again on the next tick
+				const view = (await res.json().catch(() => ({}))) as UpdateStateView;
+				const busy = renderUpdateState(view);
+				if (!busy) stopStatusPolling();
+			} catch {
+				/* hub unreachable: keep polling until the deadline */
+			}
+			if (Date.now() - startedAt > STATUS_GIVE_UP_MS) {
+				stopStatusPolling();
+				setUpdateNote('Still working… check the update log for details.', 'warn');
+			}
+		})();
+	}, STATUS_POLL_MS);
+}
+
+/** On load: show the result of an upgrade that finished while the page was away. */
+async function loadUpdateStateOnce(): Promise<void> {
+	try {
+		const res = await fetch('/api/system/update/status');
+		if (!res.ok) return;
+		const view = (await res.json().catch(() => ({}))) as UpdateStateView;
+		const phase = view.state?.phase;
+		if (phase === 'done' || phase === 'failed') renderUpdateState(view);
+	} catch {
+		/* status is a nicety; the check button still works */
+	}
+}
+
 updateCheck?.addEventListener('click', () => void checkForUpdates());
 updateApply?.addEventListener('click', () => void applyUpdate());
+void loadUpdateStateOnce();
 
 document.getElementById('settings-popover')?.addEventListener('click', () => setTimeout(refreshViewportInfo, 0));
 window.visualViewport?.addEventListener('resize', refreshViewportInfo);
