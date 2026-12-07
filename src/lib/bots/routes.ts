@@ -2,6 +2,7 @@ import type { Hono, MiddlewareHandler } from 'hono';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { BotManager, PromptImage } from './manager.js';
+import type { BotInstance } from './types.js';
 import { exportBots, importBots, type BotsBundle } from './transfer.js';
 import { checkUpdate, startSelfUpdate } from '../update.js';
 
@@ -374,6 +375,116 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		try {
 			const model = await manager.setThinking(c.req.param('id'), body.level);
 			return c.json({ ok: true, model });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	// ── per-instance configuration (user only) ─────────────────────────────
+	// The template stays the default; these endpoints only store the differences and
+	// never restart a run - the response says whether the caller should.
+	const runtimeTouching = ['inheritGlobal', 'system', 'skills', 'extensions', 'packages', 'tools'] as const;
+
+	function parseOverridePatch(body: Record<string, unknown>): { patch: NonNullable<BotInstance['overrides']> } | { error: string } {
+		const patch: NonNullable<BotInstance['overrides']> = {};
+		if (body.inheritGlobal !== undefined) {
+			if (typeof body.inheritGlobal !== 'boolean') return { error: 'inheritGlobal must be a boolean' };
+			patch.inheritGlobal = body.inheritGlobal;
+		}
+		if (body.system !== undefined) {
+			if (typeof body.system !== 'string') return { error: 'system must be a string' };
+			patch.system = body.system;
+		}
+		for (const key of ['skills', 'extensions', 'packages'] as const) {
+			const value = body[key];
+			if (value === undefined) continue;
+			if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+				return { error: `${key} must be an array of strings` };
+			}
+			patch[key] = value as string[];
+		}
+		if (body.tools !== undefined) {
+			const tools = body.tools as Record<string, unknown> | null;
+			if (!tools || typeof tools !== 'object' || Array.isArray(tools)) return { error: 'tools must be an object' };
+			const parsed: { allow?: string[]; deny?: string[] } = {};
+			for (const key of ['allow', 'deny'] as const) {
+				const value = tools[key];
+				if (value === undefined) continue;
+				if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+					return { error: `tools.${key} must be an array of strings` };
+				}
+				parsed[key] = value as string[];
+			}
+			patch.tools = parsed;
+		}
+		return { patch };
+	}
+
+	app.get('/api/bots/:id/config', userOnly(), async (c) => {
+		const id = c.req.param('id');
+		const inst = manager.getBot(id);
+		if (!inst) return c.json({ error: 'not found' }, 404);
+		const template = manager.getTemplate(inst.templateId);
+		return c.json({
+			instance: {
+				id: inst.id,
+				title: inst.title,
+				task: inst.task,
+				model: inst.model,
+				runtimeMode: inst.runtimeMode,
+				overrides: inst.overrides ?? null,
+			},
+			// The four provenance layers plus what last materialize actually wrote.
+			config: manager.effectiveConfig(id),
+			template: template
+				? {
+						id: template.id,
+						name: template.manifest.name,
+						manifest: {
+							skills: template.manifest.skills ?? [],
+							extensions: template.manifest.extensions ?? [],
+							packages: template.manifest.packages ?? [],
+							tools: template.manifest.tools ?? null,
+							hasSystem: Boolean(template.manifest.system),
+							systemLength: template.manifest.system?.length ?? 0,
+						},
+					}
+				: null,
+		});
+	});
+
+	app.post('/api/bots/:id/config', userOnly(), async (c) => {
+		const id = c.req.param('id');
+		const body = await c.req.json().catch(() => ({})) as Record<string, unknown>;
+		// Project resources live on the instance itself, not in its overrides.
+		const projectResources = body.projectResources;
+		if (projectResources !== undefined && projectResources !== 'ignore' && projectResources !== 'inherit') {
+			return c.json({ error: 'projectResources must be ignore or inherit' }, 400);
+		}
+		const parsed = parseOverridePatch(body);
+		if ('error' in parsed) return c.json({ error: parsed.error }, 400);
+		const hasOverrides = Object.keys(parsed.patch).length > 0;
+		if (!hasOverrides && projectResources === undefined) return c.json({ error: 'nothing to update' }, 400);
+		try {
+			const before = manager.getBot(id);
+			const inst = hasOverrides ? manager.setConfig(id, parsed.patch) : before;
+			if (!inst) return c.json({ error: 'not found' }, 404);
+			const projectChanged = projectResources !== undefined && before?.projectResources !== projectResources;
+			const updated = projectChanged ? manager.setProjectResources(id, projectResources) : inst;
+			const needsRestart =
+				manager.isRunning(id) && (projectChanged || runtimeTouching.some((key) => key in parsed.patch));
+			return c.json({ ok: true, instance: updated, needsRestart });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/config/reset', userOnly(), async (c) => {
+		const id = c.req.param('id');
+		try {
+			const had = Boolean(manager.getBot(id)?.overrides);
+			const inst = manager.resetConfig(id);
+			return c.json({ ok: true, instance: inst, needsRestart: had && manager.isRunning(id) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}

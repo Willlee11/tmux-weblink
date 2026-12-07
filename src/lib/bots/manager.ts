@@ -114,6 +114,11 @@ function queueTexts(value: unknown): string[] {
 		.filter(Boolean);
 }
 
+/** Dedupe and drop blanks: these lists become package specs and resource paths. */
+function cleanList(values: string[]): string[] {
+	return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
 export class BotManager {
 	readonly store = getBotStore();
 	readonly token: string;
@@ -893,6 +898,133 @@ export class BotManager {
 		inst.task = task;
 		inst.updatedAt = new Date().toISOString();
 		this.store.saveInstance(inst);
+	}
+
+	/**
+	 * Merge a partial instance-level override into the bot. Top-level keys are merged
+	 * shallowly (a key that is present replaces the template value, `[]` included);
+	 * `tools` is merged per key so setting `allow` keeps the template's `deny`.
+	 * Nothing is restarted here - the caller decides (see the routes' needsRestart).
+	 */
+	setConfig(id: string, patch: BotInstance['overrides']): BotInstance {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		if (!patch) return inst;
+		const next: NonNullable<BotInstance['overrides']> = { ...(inst.overrides || {}) };
+		if (patch.inheritGlobal !== undefined) next.inheritGlobal = patch.inheritGlobal;
+		if (patch.system !== undefined) next.system = patch.system;
+		if (patch.skills !== undefined) next.skills = cleanList(patch.skills);
+		if (patch.extensions !== undefined) next.extensions = cleanList(patch.extensions);
+		if (patch.packages !== undefined) next.packages = cleanList(patch.packages);
+		if (patch.tools !== undefined) {
+			const tools = { ...(next.tools || {}) };
+			if (patch.tools.allow !== undefined) tools.allow = cleanList(patch.tools.allow);
+			if (patch.tools.deny !== undefined) tools.deny = cleanList(patch.tools.deny);
+			next.tools = tools;
+		}
+		inst.overrides = next;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return inst;
+	}
+
+	/** Drop every override: the bot goes back to whatever its template says. */
+	resetConfig(id: string): BotInstance {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		delete inst.overrides;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return inst;
+	}
+
+	/** Switch whether the bot also sees the project's `.pi` resources. */
+	setProjectResources(id: string, resources: BotInstance['projectResources']): BotInstance {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		inst.projectResources = resources === 'inherit' ? 'inherit' : 'ignore';
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return inst;
+	}
+
+	/**
+	 * The configuration as four provenance layers plus what actually landed on disk.
+	 *
+	 * - `global`: the host agent's own settings (~/.pi/agent), inherited only when the
+	 *   instance opts in with `overrides.inheritGlobal`.
+	 * - `project`: the bot's project `.pi` folder, used only when the instance says
+	 *   `projectResources === 'inherit'`.
+	 * - `template`: the template manifest the bot was created from.
+	 * - `instance`: the overrides stored on the instance (differences only).
+	 * - `effective`: what the last materialize wrote into the bot's agent dir.
+	 */
+	effectiveConfig(id: string): {
+		global: { skills: string[]; extensions: string[]; packages: string[]; inherited: boolean };
+		project: { skills: string[]; extensions: string[]; packages: string[]; inherited: boolean; path?: string };
+		template: { skills: string[]; extensions: string[]; packages: string[] };
+		instance: NonNullable<BotInstance['overrides']> | null;
+		effective: { skills: string[]; extensions: string[]; packages: string[]; tools?: { allow?: string[]; deny?: string[] }; systemLength?: number };
+	} {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const readLists = (file: string): { skills: string[]; extensions: string[]; packages: string[] } => {
+			const empty = { skills: [], extensions: [], packages: [] };
+			let parsed: Record<string, unknown>;
+			try {
+				parsed = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+			} catch {
+				return empty;
+			}
+			const list = (value: unknown): string[] =>
+				Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : [];
+			return { skills: list(parsed.skills), extensions: list(parsed.extensions), packages: list(parsed.packages) };
+		};
+
+		const hostAgent = process.env.TMUX_WEB_BOTS_PI_HOME || path.join(os.homedir(), '.pi', 'agent');
+		const globalLists = readLists(path.join(hostAgent, 'settings.json'));
+		const projectDir = path.join(inst.projectPath, '.pi');
+		const projectLists = readLists(path.join(projectDir, 'settings.json'));
+		const manifest = this.getTemplate(inst.templateId)?.manifest;
+		const agentSettings = readLists(path.join(this.store.agentDir(id), 'settings.json'));
+
+		let tools: { allow?: string[]; deny?: string[] } | undefined;
+		let systemLength: number | undefined;
+		try {
+			const raw = JSON.parse(readFileSync(path.join(this.store.agentDir(id), 'settings.json'), 'utf8')) as Record<string, unknown>;
+			const allow = Array.isArray(raw.defaultTools)
+				? raw.defaultTools.filter((entry): entry is string => typeof entry === 'string')
+				: [];
+			if (allow.length) tools = { allow };
+		} catch {
+			/* never materialized */
+		}
+		try {
+			systemLength = readFileSync(path.join(this.store.agentDir(id), 'SYSTEM.md'), 'utf8').length;
+		} catch {
+			/* no system prompt written yet */
+		}
+
+		return {
+			global: { ...globalLists, inherited: inst.overrides?.inheritGlobal === true },
+			project: { ...projectLists, inherited: inst.projectResources === 'inherit', path: projectDir },
+			template: {
+				skills: manifest?.skills ?? [],
+				extensions: manifest?.extensions ?? [],
+				packages: manifest?.packages ?? [],
+			},
+			instance: inst.overrides ?? null,
+			effective: {
+				...agentSettings,
+				...(tools ? { tools } : {}),
+				...(systemLength !== undefined ? { systemLength } : {}),
+			},
+		};
+	}
+
+	/** Is a Pi process up for this bot right now? */
+	isRunning(id: string): boolean {
+		return this.runtimes.has(id);
 	}
 
 	renameBot(id: string, title: string): BotInstance {

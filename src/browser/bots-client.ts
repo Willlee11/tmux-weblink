@@ -730,11 +730,14 @@ function buildView(): void {
 			void refresh(true);
 		});
 	});
+	const botSettings = menuItem('', 'settings', 'Bot settings', () => void openBotSettings());
+	botSettings.id = 'bv-bot-settings';
+	botSettings.title = 'Skills, extensions, packages, prompt and tools for this bot';
 	const needsYou = menuItem('', 'inbox', 'Needs you', () => void openInbox());
 	needsYou.id = 'bv-needs-you';
 	needsYou.title = 'Requests from any bot that are waiting for you';
 	// First entry: occasional but important, and it no longer earns header space.
-	moreMenu.append(needsYou, allowAll, resume, stop, el('div', 'bv-menu-sep'), del);
+	moreMenu.append(needsYou, botSettings, allowAll, resume, stop, el('div', 'bv-menu-sep'), del);
 
 	const setMoreMenuOpen = (open: boolean): void => {
 		if (open) setModeMenuOpen(false);
@@ -2335,6 +2338,341 @@ function openModal(title: string): HTMLElement {
 function closeModal(): void {
 	const modal = document.getElementById('bots-modal') as HTMLElement | null;
 	if (modal) modal.hidden = true;
+}
+
+// ── per-bot configuration dialog ───────────────────────────────────────────
+
+type ConfigLists = { skills: string[]; extensions: string[]; packages: string[] };
+
+type BotOverrides = {
+	inheritGlobal?: boolean;
+	system?: string;
+	skills?: string[];
+	extensions?: string[];
+	packages?: string[];
+	tools?: { allow?: string[]; deny?: string[] };
+};
+
+type BotConfigResponse = {
+	instance: {
+		id: string;
+		title: string;
+		task?: string;
+		model?: { provider?: string; id?: string; thinking?: string };
+		runtimeMode?: string;
+		overrides: BotOverrides | null;
+	};
+	template: {
+		id: string;
+		name: string;
+		manifest: ConfigLists & { tools: { allow?: string[]; deny?: string[] } | null; hasSystem: boolean; systemLength: number };
+	} | null;
+	config: {
+		global: ConfigLists & { inherited: boolean };
+		project: ConfigLists & { inherited: boolean; path?: string };
+		template: ConfigLists;
+		instance: BotOverrides | null;
+		effective: ConfigLists & { tools?: { allow?: string[] }; systemLength?: number };
+	};
+};
+
+/** One titled box in the dialog. */
+function configSection(title: string, note?: string): HTMLElement {
+	const wrap = el('section', 'bv-config-section');
+	const head = el('div', 'bv-config-head');
+	head.appendChild(el('span', 'bv-config-title', title));
+	if (note) head.appendChild(el('span', 'bv-config-note', note));
+	wrap.appendChild(head);
+	return wrap;
+}
+
+/** Read-only list of resolved entries, each chip keeping the full value in its tooltip. */
+function configChips(values: string[], emptyText = 'none'): HTMLElement {
+	const wrap = el('div', 'bv-config-chips');
+	if (values.length === 0) {
+		wrap.appendChild(el('span', 'bv-config-empty', emptyText));
+		return wrap;
+	}
+	for (const value of values) {
+		const label = value.replace(/^.*\/library\//, '').replace(/^.*\/(skills|extensions|prompts)\//, '');
+		const chip = el('span', 'bv-config-chip', label);
+		chip.title = value;
+		wrap.appendChild(chip);
+	}
+	return wrap;
+}
+
+function configToggle(label: string, checked: boolean, hint: string): { row: HTMLElement; input: HTMLInputElement } {
+	const row = el('label', 'bv-check bv-config-row');
+	const input = document.createElement('input');
+	input.type = 'checkbox';
+	input.checked = checked;
+	const text = el('span', undefined, label);
+	text.title = hint;
+	row.append(input, text);
+	return { row, input };
+}
+
+/** One-entry-per-line editor; the getter trims, drops blanks and de-duplicates. */
+function configListField(label: string, values: string[], placeholder: string): { wrap: HTMLElement; value: () => string[] } {
+	const wrap = el('div', 'bv-field');
+	wrap.appendChild(el('label', 'bv-label', label));
+	const area = el('textarea', 'bv-textarea');
+	area.rows = Math.min(8, Math.max(2, values.length + 1));
+	area.value = values.join('\n');
+	area.placeholder = placeholder;
+	wrap.appendChild(area);
+	return {
+		wrap,
+		value: () => [...new Set(area.value.split('\n').map((entry) => entry.trim()).filter(Boolean))],
+	};
+}
+
+/** Only the fields the user actually touched are sent. */
+function sameList(a: string[], b: string[]): boolean {
+	return a.length === b.length && a.every((entry, index) => entry === b[index]);
+}
+
+/** A library ref resolves to `<root>/library/<kind>/<ref>`, so compare the tail. */
+function unlibrary(value: string, kind: 'skills' | 'extensions'): string {
+	return value.replace(new RegExp(`^.*/library/${kind}/`), '');
+}
+
+/** Every configured entry present on disk? Extra (inherited) ones are fine. */
+function covers(configured: string[], actual: string[], kind: 'skills' | 'extensions'): boolean {
+	const present = new Set(actual.map((entry) => unlibrary(entry, kind)));
+	return configured.every((entry) => present.has(unlibrary(entry, kind)));
+}
+
+async function maybeRestartBot(id: string): Promise<void> {
+	if (!confirm('需要重启该 bot 才会生效，是否现在重启？')) return;
+	try {
+		await api(`/api/bots/${id}/stop`, { method: 'POST', body: JSON.stringify({ cascade: false }) });
+		await api(`/api/bots/${id}/resume`, { method: 'POST' });
+		pushItem({ kind: 'notice', level: 'info', text: 'Bot restarted to pick up the new configuration.' });
+	} catch (error) {
+		setComposerError(error instanceof Error ? error.message : String(error));
+	}
+	await refresh();
+}
+
+async function openBotSettings(): Promise<void> {
+	const id = state.activeId;
+	if (!id) return;
+	const body = openModal('Bot settings');
+	body.appendChild(el('div', 'bv-config-empty', 'Loading…'));
+	let data: BotConfigResponse;
+	try {
+		// The model / thinking pickers come from the catalog.
+		await ensureCatalog().catch(() => null);
+		data = await api<BotConfigResponse>(`/api/bots/${id}/config`);
+	} catch (error) {
+		body.textContent = '';
+		body.appendChild(el('div', 'bv-notice bv-notice-error', error instanceof Error ? error.message : String(error)));
+		return;
+	}
+	renderBotSettings(body, id, data);
+}
+
+function renderBotSettings(body: HTMLElement, id: string, data: BotConfigResponse): void {
+	body.textContent = '';
+	const template = data.template?.manifest;
+	const overrides = data.instance.overrides || {};
+	const layers = data.config;
+	// What the editors start from: the instance's own value when it has one, else the
+	// template's. Saving only sends the fields whose text no longer matches.
+	const baseSkills = overrides.skills ?? template?.skills ?? [];
+	const baseExtensions = overrides.extensions ?? template?.extensions ?? [];
+	const basePackages = overrides.packages ?? template?.packages ?? [];
+	const baseAllow = overrides.tools?.allow ?? template?.tools?.allow ?? [];
+	const baseDeny = overrides.tools?.deny ?? template?.tools?.deny ?? [];
+	const baseSystem = overrides.system ?? '';
+	const baseInheritGlobal = overrides.inheritGlobal === true;
+	const baseProject = layers.project.inherited;
+
+	// ── basics ──
+	const basics = configSection('Basics', data.template ? `template: ${data.template.name}` : 'template missing');
+	const nameField = el('div', 'bv-field');
+	nameField.appendChild(el('label', 'bv-label', 'Name (role)'));
+	const nameInput = el('input', 'bv-input');
+	nameInput.value = data.instance.title;
+	nameField.appendChild(nameInput);
+	basics.appendChild(nameField);
+	const taskField = el('div', 'bv-field');
+	taskField.appendChild(el('label', 'bv-label', 'Current task'));
+	const taskText = el('div', 'bv-config-note', data.instance.task?.trim() || 'none');
+	taskText.title = 'Set by bot_create / bot_message with a task; not editable here';
+	taskField.appendChild(taskText);
+	basics.appendChild(taskField);
+	body.appendChild(basics);
+
+	// ── global layer ──
+	const globalSection = configSection('Global (host ~/.pi/agent)', layers.global.inherited ? 'inherited' : 'not inherited');
+	globalSection.appendChild(configChips(layers.global.skills, 'no global skills'));
+	globalSection.appendChild(configChips(layers.global.extensions, 'no global extensions'));
+	globalSection.appendChild(configChips(layers.global.packages, 'no global packages'));
+	const inheritGlobal = configToggle('Inherit global skills / extensions / packages', layers.global.inherited, 'Appended after this bot\'s own lists');
+	globalSection.appendChild(inheritGlobal.row);
+	body.appendChild(globalSection);
+
+	// ── project layer ──
+	const projectSection = configSection('Project .pi', layers.project.path || '');
+	projectSection.appendChild(configChips([...layers.project.skills, ...layers.project.extensions, ...layers.project.packages], 'nothing in the project .pi'));
+	const inheritProject = configToggle('Inherit project .pi resources', layers.project.inherited, 'Lets the bot read the project\'s own .pi context');
+	projectSection.appendChild(inheritProject.row);
+	body.appendChild(projectSection);
+
+	// ── template layer (read only) ──
+	const templateSection = configSection('Template', data.template ? data.template.name : 'none');
+	templateSection.appendChild(configChips(layers.template.skills, 'no skills'));
+	templateSection.appendChild(configChips(layers.template.extensions, 'no extensions'));
+	templateSection.appendChild(configChips(layers.template.packages, 'no packages'));
+	body.appendChild(templateSection);
+
+	// ── instance layer (editable) ──
+	const instanceSection = configSection('This bot', 'overrides on top of the template');
+	const skillsField = configListField('Skills (one per line: library id or path)', baseSkills, 'code-review');
+	const extensionsField = configListField('Extensions (one per line)', baseExtensions, 'builtin:todo');
+	const packagesField = configListField('Packages (one per line)', basePackages, 'npm:pi-something');
+	instanceSection.append(skillsField.wrap, extensionsField.wrap, packagesField.wrap);
+	body.appendChild(instanceSection);
+
+	// ── effective (read only) ──
+	const effectiveSection = configSection('In effect now', 'read from the bot\'s agent dir');
+	effectiveSection.appendChild(configChips(layers.effective.skills, 'no skills'));
+	effectiveSection.appendChild(configChips(layers.effective.extensions, 'no extensions'));
+	effectiveSection.appendChild(configChips(layers.effective.packages, 'no packages'));
+	// "Applied" means every configured entry is on disk; inherited extras are fine.
+	const expectedSkills = [...baseSkills, ...(baseInheritGlobal ? layers.global.skills : [])];
+	const expectedExtensions = [...baseExtensions, ...(baseInheritGlobal ? layers.global.extensions : [])];
+	const inSync = covers(expectedSkills, layers.effective.skills, 'skills') && covers(expectedExtensions, layers.effective.extensions, 'extensions');
+	const syncNote = el('div', `bv-config-status ${inSync ? 'ok' : 'warn'}`);
+	syncNote.textContent = inSync ? '✓ matches the configuration above' : '⚠ differs from the configuration (restart the bot to apply)';
+	effectiveSection.appendChild(syncNote);
+	body.appendChild(effectiveSection);
+
+	// ── behaviour ──
+	const behaviour = configSection('Behaviour');
+	const systemField = el('div', 'bv-field');
+	systemField.appendChild(
+		el('label', 'bv-label', template?.hasSystem ? `System prompt (template has one, ${template.systemLength} chars)` : 'System prompt'),
+	);
+	const systemArea = el('textarea', 'bv-textarea');
+	systemArea.rows = 5;
+	systemArea.value = baseSystem;
+	systemArea.placeholder = template?.hasSystem ? 'Leave empty to keep the template system prompt' : 'Optional system prompt for this bot';
+	systemField.appendChild(systemArea);
+	behaviour.appendChild(systemField);
+	const allowField = configListField('Tools allow (one per line)', baseAllow, 'read\ngrep');
+	const denyField = configListField('Tools deny (one per line)', baseDeny, 'write');
+	behaviour.append(allowField.wrap, denyField.wrap);
+	const modeField = el('div', 'bv-field');
+	modeField.appendChild(el('label', 'bv-label', 'Approval mode'));
+	const modeSelect = el('select', 'bv-input');
+	for (const [value, label] of [
+		['supervised', 'supervised — ask for risky tools'],
+		['parent-supervised', 'parent-supervised — the parent bot decides'],
+		['full-access', 'full-access — never ask'],
+	] as const) {
+		modeSelect.appendChild(new Option(label, value));
+	}
+	modeSelect.value = data.instance.runtimeMode || 'supervised';
+	modeSelect.onchange = () => void setApprovalMode(modeSelect.value);
+	modeField.appendChild(modeSelect);
+	behaviour.appendChild(modeField);
+	body.appendChild(behaviour);
+
+	// ── model / thinking ──
+	const modelSection = configSection('Model');
+	const currentModel = activeModel();
+	const modelSelect = el('select', 'bv-input');
+	for (const entry of (state.catalog?.models ?? []).filter((entry) => !/pro/i.test(entry.model))) {
+		modelSelect.appendChild(new Option(`${entry.provider}/${entry.model}`, `${entry.provider}\u0000${entry.model}`));
+	}
+	if (currentModel) modelSelect.value = `${currentModel.provider}\u0000${currentModel.id}`;
+	modelSelect.onchange = () => {
+		const [provider, model] = modelSelect.value.split('\u0000');
+		if (provider && model) void switchModel(provider, model).then(() => openBotSettings());
+	};
+	const thinkingSelect = el('select', 'bv-input');
+	for (const level of THINKING_LEVELS) thinkingSelect.appendChild(new Option(level, level));
+	thinkingSelect.value = data.instance.model?.thinking || 'off';
+	thinkingSelect.onchange = () => void switchThinking(thinkingSelect.value).then(() => openBotSettings());
+	const modelRow = el('div', 'bv-config-row');
+	modelRow.append(modelSelect, thinkingSelect);
+	modelSection.appendChild(modelRow);
+	if ((state.catalog?.models ?? []).length === 0) modelSection.appendChild(el('div', 'bv-config-empty', 'Catalog not loaded yet'));
+	body.appendChild(modelSection);
+
+	// ── footer ──
+	const footer = el('div', 'bv-config-actions');
+	const resetBtn = el('button', 'btn', 'Reset to template');
+	const saveBtn = el('button', 'btn primary', 'Save');
+	const closeBtn = el('button', 'btn', 'Close');
+	closeBtn.onclick = () => closeModal();
+	resetBtn.onclick = () => {
+		if (!confirm('Reset every override on this bot back to its template?')) return;
+		resetBtn.disabled = true;
+		void api<{ needsRestart?: boolean }>(`/api/bots/${id}/config/reset`, { method: 'POST' })
+			.then(async (res) => {
+				await refresh();
+				await openBotSettings();
+				if (res.needsRestart) await maybeRestartBot(id);
+			})
+			.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)))
+			.finally(() => {
+				resetBtn.disabled = false;
+			});
+	};
+	saveBtn.onclick = () => {
+		const patch: Record<string, unknown> = {};
+		if (inheritGlobal.input.checked !== baseInheritGlobal) patch.inheritGlobal = inheritGlobal.input.checked;
+		if (inheritProject.input.checked !== baseProject) patch.projectResources = inheritProject.input.checked ? 'inherit' : 'ignore';
+		const skills = skillsField.value();
+		if (!sameList(skills, baseSkills)) patch.skills = skills;
+		const extensions = extensionsField.value();
+		if (!sameList(extensions, baseExtensions)) patch.extensions = extensions;
+		const packages = packagesField.value();
+		if (!sameList(packages, basePackages)) patch.packages = packages;
+		// An empty box means "leave the template prompt alone" unless there already is
+		// an override, in which case clearing it removes that override.
+		if (systemArea.value !== baseSystem) patch.system = systemArea.value;
+		const allow = allowField.value();
+		const deny = denyField.value();
+		const tools: { allow?: string[]; deny?: string[] } = {};
+		if (!sameList(allow, baseAllow)) tools.allow = allow;
+		if (!sameList(deny, baseDeny)) tools.deny = deny;
+		if (Object.keys(tools).length) patch.tools = tools;
+		const newTitle = nameInput.value.trim();
+		const rename = newTitle && newTitle !== data.instance.title ? newTitle : null;
+		if (Object.keys(patch).length === 0 && !rename) {
+			closeModal();
+			return;
+		}
+		saveBtn.disabled = true;
+		void (async () => {
+			try {
+				if (rename) await api('/api/bots/rename', { method: 'POST', body: JSON.stringify({ botId: id, title: rename }) });
+				let needsRestart = false;
+				if (Object.keys(patch).length) {
+					const res = await api<{ needsRestart?: boolean }>(`/api/bots/${id}/config`, {
+						method: 'POST',
+						body: JSON.stringify(patch),
+					});
+					needsRestart = Boolean(res.needsRestart);
+				}
+				await refresh();
+				await openBotSettings();
+				if (needsRestart) await maybeRestartBot(id);
+			} catch (error) {
+				setComposerError(error instanceof Error ? error.message : String(error));
+			} finally {
+				saveBtn.disabled = false;
+			}
+		})();
+	};
+	footer.append(resetBtn, closeBtn, saveBtn);
+	body.appendChild(footer);
 }
 
 async function ensureCatalog(): Promise<Catalog> {

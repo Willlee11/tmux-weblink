@@ -1291,6 +1291,29 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-textarea { background: var(--page-bg); color: var(--page-fg); border: 1px solid var(--panel-border); border-radius: 7px; padding: 8px 10px; font-size: 12px; font-family: var(--font-mono); resize: vertical; }
   .bv-check-grid { display: flex; flex-wrap: wrap; gap: 6px 14px; }
   .bv-check { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; }
+  /* Bot settings dialog: one box per configuration layer. */
+  .bv-config-section {
+    border: 1px solid var(--panel-border); border-radius: 10px;
+    padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .bv-config-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .bv-config-title { font-size: 12px; font-weight: 600; }
+  .bv-config-note {
+    font-size: 10.5px; color: var(--panel-muted); min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .bv-config-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+  .bv-config-chip {
+    font-size: 10.5px; font-family: var(--font-mono); padding: 1px 7px;
+    border-radius: 999px; border: 1px solid var(--panel-border); color: var(--panel-muted);
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .bv-config-empty { font-size: 11px; color: var(--panel-muted); opacity: 0.7; }
+  .bv-config-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+  .bv-config-status { font-size: 11px; }
+  .bv-config-status.ok { color: var(--panel-success); }
+  .bv-config-status.warn { color: #e0a23c; }
+  .bv-config-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .bv-template-list { display: flex; flex-direction: column; gap: 6px; }
   .bv-template-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--panel-border); border-radius: 8px; }
   .bv-template-name { font-family: var(--font-mono); font-size: 12.5px; }

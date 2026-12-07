@@ -77,6 +77,20 @@ export type BotInstance = {
 	brief?: string;
 	/** What the bot is working on right now; `title` stays the stable role name. */
 	task?: string;
+	/**
+	 * Instance-level differences from the template: the template stays the default
+	 * and only what the user changed is stored here. `tools.allow` / `tools.deny`
+	 * replace the template's array for that key (they are never concatenated).
+	 */
+	overrides?: {
+		/** Pull the host agent's skills/extensions/packages in as well (opt-in). */
+		inheritGlobal?: boolean;
+		system?: string;
+		skills?: string[];
+		extensions?: string[];
+		packages?: string[];
+		tools?: { allow?: string[]; deny?: string[] };
+	};
 };
 
 export type ApprovalKind = 'tool' | 'question';
