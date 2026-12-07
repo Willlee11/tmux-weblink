@@ -162,8 +162,38 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 		},
 	});
 	const text = await res.text();
-	const data = text ? JSON.parse(text) : null;
-	if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
+	// A hub that predates this bundle answers plain text ("404 Not Found"), and
+	// JSON.parse used to surface that as "Unexpected non-whitespace character…",
+	// which tells the user nothing. Parse defensively and describe what came back.
+	let data: unknown = null;
+	let parsed = false;
+	if (text) {
+		try {
+			data = JSON.parse(text);
+			parsed = true;
+		} catch {
+			data = null;
+		}
+	}
+	const body = text.trim().slice(0, 120);
+	if (!res.ok) {
+		const reason = (data as { error?: unknown } | null)?.error;
+		if (typeof reason === 'string' && reason) throw new Error(reason);
+		// A proxy or an old hub often answers with the status line itself ("404 Not
+		// Found"); repeating it after the status reads like a stutter, so drop it.
+		const duplicate = !body || body.startsWith(String(res.status)) || body.toLowerCase() === res.statusText.toLowerCase();
+		const detail = duplicate ? '' : ` — ${body}`;
+		const status = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`;
+		if (res.status === 404) {
+			// Almost always a version skew: the page is older (or newer) than the hub.
+			throw new Error(
+				`HTTP 404 — the endpoint is missing${detail} (the page may be older than the server; refresh the page or restart the service)`,
+			);
+		}
+		throw new Error(`${status}${detail}`);
+	}
+	if (!text) return null as T;
+	if (!parsed) throw new Error(`Unexpected non-JSON response from ${path}${body ? ` — ${body}` : ''}`);
 	return data as T;
 }
 
