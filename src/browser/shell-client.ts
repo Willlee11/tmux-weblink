@@ -1500,12 +1500,17 @@ const UPDATE_SOURCE_LABEL: Record<string, string> = {
 	'npm-cli-mirror': 'npm CLI (npmmirror)',
 };
 
-/** " via npm, proxy 10.0.0.1:8080" - the proxy matters when the sources time out. */
+/**
+ * " via npm CLI through 10.0.0.1:8080" - the proxy matters when the sources time out.
+ * `through` rather than "proxy <host>", because a host may itself start with
+ * "proxy" ("proxy proxyhk.zte.com.cn" read like a stutter).
+ */
 function viaSource(source?: string, proxy?: string): string {
-	const parts: string[] = [];
-	if (source) parts.push(`via ${UPDATE_SOURCE_LABEL[source] ?? source}`);
-	if (proxy) parts.push(`proxy ${proxy}`);
-	return parts.length ? ` ${parts.join(', ')}` : '';
+	const label = source ? UPDATE_SOURCE_LABEL[source] ?? source : '';
+	if (label && proxy) return ` via ${label} through ${proxy}`;
+	if (label) return ` via ${label}`;
+	if (proxy) return ` through ${proxy}`;
+	return '';
 }
 
 function setUpdateNote(text: string, tone: '' | 'ok' | 'warn' | 'error' = ''): void {
@@ -1548,16 +1553,23 @@ async function checkForUpdates(): Promise<void> {
 			if (updateApply) {
 				updateApply.hidden = false;
 				updateApply.disabled = false;
+				delete updateApply.dataset.linked;
 				updateApply.textContent = `Upgrade to ${data.latest}`;
 			}
 			return;
 		}
-		// A linked development install: say so plainly instead of offering a button
-		// that would replace the checkout on disk with the published package.
+		// A linked development install: replacing it is allowed, but the user has to
+		// know that the symlinked checkout stops being what the service runs.
 		setUpdateNote(
-			`New version available: ${data.latest}${viaSource(data.source, proxy)}. This is a linked dev install (${data.mode}), so self-update is off — install with npm to enable it.`,
+			`New version available: ${data.latest}${viaSource(data.source, proxy)}. This is a linked dev install (${data.mode}) — installing the published version replaces the link to your local checkout.`,
 			'warn',
 		);
+		if (updateApply) {
+			updateApply.hidden = false;
+			updateApply.disabled = false;
+			updateApply.dataset.linked = '1';
+			updateApply.textContent = `Install ${data.latest} (replaces the linked checkout)`;
+		}
 	} catch (error) {
 		setUpdateNote(error instanceof Error ? error.message : String(error), 'error');
 	} finally {
@@ -1567,11 +1579,24 @@ async function checkForUpdates(): Promise<void> {
 
 async function applyUpdate(): Promise<void> {
 	if (!updateApply) return;
+	// Linked installs only get here after the button was labelled as replacing the
+	// checkout; ask once more, because the local sources stop being used.
+	const linked = updateApply.dataset.linked === '1';
+	if (linked) {
+		const ok = confirm(
+			'This is a linked install (a symlink to a local checkout). Installing the published package will replace it, and your local source changes will stop being used. Continue?',
+		);
+		if (!ok) return;
+	}
 	updateApply.disabled = true;
 	if (updateCheck) updateCheck.disabled = true;
 	setUpdateNote('Starting the upgrade…');
 	try {
-		const res = await fetch('/api/system/update', { method: 'POST' });
+		const res = await fetch('/api/system/update', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(linked ? { force: true } : {}),
+		});
 		const data = (await res.json().catch(() => ({}))) as {
 			ok?: boolean;
 			latest?: string | null;

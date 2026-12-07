@@ -31,6 +31,10 @@ export class PiRpc {
 	private seq = 0;
 	private pending = new Map<string, Pending>();
 	private killed = false;
+	/** Why the process could not be started (ENOENT and friends), if it could not. */
+	private spawnError: string | null = null;
+	/** Set once the exit callback has run, so 'error' + 'exit' only fire it once. */
+	private exited = false;
 
 	constructor(private readonly opts: PiRpcOptions) {}
 
@@ -50,13 +54,38 @@ export class PiRpc {
 				if (line.trim()) this.opts.onStderr?.(line);
 			}
 		});
-		proc.on('error', () => {
-			this.failAll('failed to spawn pi');
+		proc.on('error', (error: Error) => {
+			// A failed spawn emits 'error' and no useful 'exit': report it as an exit
+			// anyway, otherwise the manager keeps a dead runtime that looks healthy.
+			this.spawnError = error instanceof Error ? error.message : String(error);
+			this.failAll(`failed to spawn ${this.opts.command}: ${this.spawnError}`);
+			this.fireExit(null, null);
 		});
-		proc.on('exit', (code, signal) => {
-			this.failAll(`pi exited (${code ?? signal ?? 'unknown'})`);
-			this.opts.onExit(code, signal);
-		});
+		proc.on('exit', (code, signal) => this.fireExit(code, signal));
+	}
+
+	/** One-shot exit notification: 'error' and 'exit' must not both report. */
+	private fireExit(code: number | null, signal: NodeJS.Signals | null): void {
+		if (this.exited) return;
+		this.exited = true;
+		this.failAll(
+			this.spawnError
+				? `failed to spawn ${this.opts.command}: ${this.spawnError}`
+				: `pi exited (${code ?? signal ?? 'unknown'})`,
+		);
+		this.opts.onExit(code, signal);
+	}
+
+	/** Can this client actually talk to a live process right now? */
+	isAlive(): boolean {
+		const proc = this.proc;
+		if (!proc || this.killed || this.exited) return false;
+		if (proc.exitCode !== null || proc.signalCode !== null) return false;
+		return proc.stdin?.writable !== false;
+	}
+
+	getSpawnError(): string | null {
+		return this.spawnError;
 	}
 
 	private consume(chunk: string): void {
@@ -101,12 +130,22 @@ export class PiRpc {
 	}
 
 	send(command: Record<string, unknown>): void {
-		if (!this.proc || this.killed) return;
-		this.proc.stdin.write(`${JSON.stringify(command)}\n`);
+		// Writing to a dead child's stdin neither throws nor errors: it just never
+		// arrives. Refuse instead of pretending.
+		if (!this.isAlive() || !this.proc) return;
+		try {
+			this.proc.stdin.write(`${JSON.stringify(command)}\n`);
+		} catch {
+			/* the process died between the check and the write */
+		}
 	}
 
 	request(command: Record<string, unknown>, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Record<string, unknown>> {
-		if (!this.proc || this.killed) return Promise.reject(new Error('pi is not running'));
+		// Fail fast: a command to a dead process would otherwise sit in the pending map
+		// until its timeout, which the user experiences as a 30 second hang.
+		if (!this.isAlive()) {
+			return Promise.reject(new Error(this.spawnError ? `pi is not running: ${this.spawnError}` : 'pi is not running'));
+		}
 		const id = typeof command.id === 'string' ? command.id : `r${++this.seq}`;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {

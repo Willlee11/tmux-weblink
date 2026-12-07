@@ -286,9 +286,14 @@ export async function checkUpdate(): Promise<UpdateStatus> {
  * The install target follows the source that produced the version: a registry gets
  * `pkg@latest` (plus `--registry` for the mirror), GitHub gets the tagged commit.
  */
-export function startSelfUpdate(): { latest: string | null; source: UpdateSource; proxy?: string } {
-	if (updateMode() !== 'npm') {
-		throw new Error('self-update is disabled for a linked development install; install the package with npm first');
+export function startSelfUpdate(opts: { force?: boolean } = {}): { latest: string | null; source: UpdateSource; proxy?: string } {
+	if (updateMode() !== 'npm' && opts.force !== true) {
+		// A linked install is a symlink into a checkout: installing the published
+		// package would silently stop using those sources. Refuse unless the caller
+		// has said, explicitly, that this is what they want.
+		throw new Error(
+			'self-update would replace a linked development install; pass force to install the published package instead',
+		);
 	}
 	const recent = lastProbe && Date.now() - lastProbe.at < VERSION_REUSE_MS ? lastProbe : null;
 	const source: UpdateSource = recent?.source ?? 'npm';

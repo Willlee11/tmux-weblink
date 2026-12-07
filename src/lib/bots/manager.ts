@@ -114,6 +114,29 @@ function queueTexts(value: unknown): string[] {
 		.filter(Boolean);
 }
 
+/** Recent `pi --version` probes, so a dead PATH is reported once, not per bot. */
+const binaryProbes = new Map<string, { at: number; error: string | null }>();
+const BINARY_PROBE_TTL_MS = 60_000;
+
+/**
+ * Can this executable actually be started? Spawning pi with a PATH that lacks it
+ * fails asynchronously (and used to fail silently), so the check is done up front
+ * where the reason can be reported on the bot itself.
+ */
+function probeBinary(command: string, env: NodeJS.ProcessEnv): string | null {
+	const cached = binaryProbes.get(command);
+	if (cached && Date.now() - cached.at < BINARY_PROBE_TTL_MS) return cached.error;
+	let error: string | null = null;
+	try {
+		execFileSync(command, ['--version'], { timeout: 5000, env, stdio: 'ignore' });
+	} catch (cause) {
+		const message = cause instanceof Error ? cause.message.split('\n')[0] : String(cause);
+		error = `cannot run ${command}: ${message}. Check that it is on the PATH of the service process (systemd Environment=PATH), or set binaryPath in the template.`;
+	}
+	binaryProbes.set(command, { at: Date.now(), error });
+	return error;
+}
+
 /** Dedupe and drop blanks: these lists become package specs and resource paths. */
 function cleanList(values: string[]): string[] {
 	return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
@@ -325,6 +348,14 @@ export class BotManager {
 		}
 		const materialized = materialize(template, inst, { apiBase: this.apiBase, token: this.token });
 		const command = template.manifest.binaryPath || 'pi';
+		// Fail loudly and immediately when the binary is not runnable, instead of
+		// spawning something that will never answer.
+		const binaryError = probeBinary(command, materialized.env);
+		if (binaryError) {
+			this.setStatus(inst.id, 'failed', binaryError);
+			this.emit(inst.id, { type: 'notice', level: 'error', text: binaryError, at: new Date().toISOString() });
+			return;
+		}
 		const rpc = new PiRpc({
 			command,
 			args: materialized.args,
@@ -334,13 +365,15 @@ export class BotManager {
 			onStderr: (line) => {
 				if (/error|failed/i.test(line)) this.emit(inst.id, { type: 'notice', level: 'warn', text: line.slice(0, 500), at: new Date().toISOString() });
 			},
-			onExit: () => {
+			onExit: (_code, _signal) => {
 				this.runtimes.delete(inst.id);
 				this.streaming.delete(inst.id);
 				this.clearQueueState(inst.id);
 				const current = this.store.getInstance(inst.id);
 				if (current && !TERMINAL_STATUSES.includes(current.status)) {
-					this.setStatus(inst.id, 'failed', 'pi exited unexpectedly');
+					// Say why: a spawn failure (ENOENT, EACCES) must not read like a crash.
+					const spawnError = rpc.getSpawnError();
+					this.setStatus(inst.id, 'failed', spawnError ? `failed to spawn ${command}: ${spawnError}` : 'pi exited unexpectedly');
 				}
 				this.pump();
 			},
@@ -364,7 +397,11 @@ export class BotManager {
 		const readyTimer = setTimeout(() => {
 			const current = this.store.getInstance(inst.id);
 			if (!current || current.status !== 'starting' || this.streaming.has(inst.id)) return;
-			if (!this.runtimes.has(inst.id)) return;
+			// Only a live runtime may be called "ready": a dead one was already
+			// reported as failed by onExit, and must not be overwritten with idle.
+			const live = this.runtimes.get(inst.id);
+			if (!live) return;
+			if (typeof live.isAlive === 'function' && !live.isAlive()) return;
 			const brief = current.brief;
 			if (brief) {
 				const at = new Date().toISOString();
@@ -767,10 +804,22 @@ export class BotManager {
 
 	/** Revive a bot whose process exited (Pi exits after a turn settles). */
 	private async ensureRuntime(id: string): Promise<void> {
-		if (this.runtimes.has(id)) return;
+		const existing = this.runtimes.get(id);
+		if (existing) {
+			// A runtime object can outlive its process (spawn failed, pi crashed before
+			// the exit handler ran). Drop it, or the bot can never be revived.
+			if (typeof existing.isAlive !== 'function' || existing.isAlive()) return;
+			this.runtimes.delete(id);
+		}
 		this.resume(id);
 		const deadline = Date.now() + 10_000;
 		while (!this.runtimes.has(id) && Date.now() < deadline) {
+			const state = this.store.getInstance(id);
+			// The start failed outright (unrunnable binary, template gone): report that
+			// instead of sitting out the whole deadline.
+			if (state && TERMINAL_STATUSES.includes(state.status)) {
+				throw new Error(state.lastError || 'bot failed to start');
+			}
 			await new Promise((resolve) => setTimeout(resolve, 150));
 		}
 		if (this.runtimes.has(id)) return;
