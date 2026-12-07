@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import type { WebSocket } from 'ws';
 import { getBotStore } from './store.js';
+import { ensureSeedTemplates } from './seed-templates.js';
 import { materialize } from './materialize.js';
 import { PiRpc } from './rpc.js';
 import { TelemetryTracker, type Usage } from './telemetry.js';
@@ -1187,6 +1188,9 @@ function stringify(value: unknown): string {
 let manager: BotManager | null = null;
 export function getBotManager(): BotManager {
 	if (!manager) {
+		// First start of a fresh install: give the user the templates we ship with.
+		// Idempotent, and it never overwrites a template that already exists.
+		ensureSeedTemplates(getBotStore());
 		const port = Number(process.env.PORT) || 21000;
 		manager = new BotManager(port);
 	}
