@@ -729,7 +729,32 @@ export function renderShell(cfg: ShellConfig): string {
   .settings-update-btn.primary { background: var(--panel-accent); border-color: var(--panel-accent); color: #fff; font-weight: 600; }
   .settings-update-btn.primary:hover { color: #fff; filter: brightness(1.05); }
   .settings-update-btn:disabled { opacity: 0.55; cursor: default; }
+  /* While upgrading the button doubles as the progress bar: a solid accent layer is
+     revealed left-to-right by animating background-size (gradient stops themselves
+     are not interpolatable). --upgrade-progress is set by shell-client. */
+  .settings-update-btn.primary.upgrading {
+    opacity: 1;
+    background-color: color-mix(in srgb, var(--panel-accent) 40%, transparent);
+    background-image: linear-gradient(var(--panel-accent), var(--panel-accent));
+    background-repeat: no-repeat;
+    background-size: var(--upgrade-progress, 0%) 100%;
+    transition: background-size 0.8s linear;
+    color: #fff; font-weight: 600;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+  }
+  .settings-update-btn.primary.done {
+    background: var(--panel-success); border-color: var(--panel-success); color: #14210f;
+    opacity: 1; cursor: default;
+  }
+  .settings-update-btn.primary.failed {
+    background: var(--panel-danger, #e5534b); border-color: var(--panel-danger, #e5534b);
+    color: #fff; opacity: 1;
+  }
   .settings-update-btn[hidden] { display: none; }
+  /* Thumb-sized target on touch screens, without changing the popover's rhythm. */
+  @media (pointer: coarse) {
+    .settings-update-btn { min-height: 44px; }
+  }
   .theme-option {
     display: flex; align-items: center; gap: 8px;
     width: 100%; min-height: 36px; padding: 8px 12px; border-radius: 8px;

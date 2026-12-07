@@ -1605,6 +1605,12 @@ async function applyUpdate(): Promise<void> {
 			error?: string;
 		};
 		if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+		if (updateApply) {
+			updateApply.hidden = false;
+			updateApply.disabled = true;
+			updateApply.textContent = 'Starting…';
+			updateApply.style.setProperty('--upgrade-progress', '0%');
+		}
 		const from = data.source === 'custom' ? ' from npm' : '';
 		setUpdateNote(
 			`Upgrading${data.latest ? ` to ${data.latest}` : ''}${data.source === 'custom' ? from : viaSource(data.source, data.proxy)}… watching for progress.`,
@@ -1631,13 +1637,79 @@ type UpdateStateView = {
 };
 
 let statusTimer = 0;
+let progressTimer = 0;
 const STATUS_POLL_MS = 1500;
 const STATUS_GIVE_UP_MS = 3 * 60_000;
+/** Where the last known phase sits, so a failure freezes the bar instead of resetting. */
+let lastProgress = 0;
+/** First time this page saw `restarting`, for the second half of the progress curve. */
+let restartSeenAt = 0;
+/** Fallback step count when the state file has no startedAt. */
+let progressTicks = 0;
+let upgradeView: UpdateStateView | null = null;
 
 function stopStatusPolling(): void {
+	if (progressTimer) {
+		window.clearInterval(progressTimer);
+		progressTimer = 0;
+	}
 	if (!statusTimer) return;
 	window.clearInterval(statusTimer);
 	statusTimer = 0;
+}
+
+function elapsedLabel(view: UpdateStateView): string {
+	const started = view.state?.startedAt ? Date.parse(view.state.startedAt) : NaN;
+	if (!Number.isFinite(started)) return '';
+	const seconds = Math.max(0, Math.round((Date.now() - started) / 1000));
+	return ` ${seconds}s`;
+}
+
+/**
+ * Fill of the upgrade button, 0-100. A pseudo-progress is enough here: installing
+ * creeps to 60% over ~50s, restarting adds up to 30% more over ~10s, done is 100.
+ */
+function upgradeProgress(view: UpdateStateView): number {
+	const phase = view.state?.phase;
+	if (phase === 'done') return 100;
+	if (phase === 'failed') return lastProgress;
+	if (phase !== 'installing' && phase !== 'restarting') return 0;
+	const started = view.state?.startedAt ? Date.parse(view.state.startedAt) : NaN;
+	const elapsed = Number.isFinite(started) ? (Date.now() - started) / 1000 : NaN;
+	if (phase === 'installing') {
+		return Number.isFinite(elapsed) ? Math.min(60, elapsed * 1.2) : Math.min(90, progressTicks * 5);
+	}
+	// restarting: the remaining 30% over the ~10s a restart takes.
+	const since = restartSeenAt ? (Date.now() - restartSeenAt) / 1000 : 0;
+	return 60 + Math.min(30, since * 3);
+}
+
+/** The button is the progress bar: colour fill from the left, phase + elapsed in the label. */
+function paintUpgradeButton(view: UpdateStateView): void {
+	if (!updateApply) return;
+	const phase = view.state?.phase || 'idle';
+	const to = view.state?.to || '';
+	const percent = Math.max(0, Math.min(100, upgradeProgress(view)));
+	lastProgress = percent;
+	updateApply.style.setProperty('--upgrade-progress', `${percent.toFixed(1)}%`);
+	updateApply.classList.toggle('upgrading', phase === 'installing' || phase === 'restarting');
+	updateApply.classList.toggle('done', phase === 'done');
+	updateApply.classList.toggle('failed', phase === 'failed');
+	updateApply.hidden = false;
+	if (phase === 'installing') {
+		updateApply.textContent = `Installing${to ? ` ${to}` : ''}…${elapsedLabel(view)}`;
+		updateApply.disabled = true;
+	} else if (phase === 'restarting') {
+		updateApply.textContent = `Restarting…${elapsedLabel(view)}`;
+		updateApply.disabled = true;
+	} else if (phase === 'done') {
+		// Stays disabled: the new version is live, a refresh picks it up.
+		updateApply.textContent = `Upgraded${to ? ` to ${to}` : ''} ✓`;
+		updateApply.disabled = true;
+	} else if (phase === 'failed') {
+		updateApply.textContent = 'Upgrade failed — see update.log';
+		updateApply.disabled = false;
+	}
 }
 
 /** Render one phase of an in-flight (or just finished) upgrade. */
@@ -1647,24 +1719,24 @@ function renderUpdateState(view: UpdateStateView): boolean {
 	const log = view.log || '';
 	if (updateVersion && view.current) updateVersion.textContent = `v${view.current}`;
 	if (!phase || phase === 'idle') return false;
+	paintUpgradeButton(view);
 	if (phase === 'installing') {
-		setUpdateNote(`Installing${to ? ` ${to}` : ''}… (this can take a minute)`, 'warn');
+		// The button carries the phase and elapsed time; the note stays out of its way.
+		setUpdateNote('Upgrade in progress — the page reconnects by itself.', 'warn');
 		return true;
 	}
 	if (phase === 'restarting') {
-		setUpdateNote('Restarting the service…', 'warn');
+		setUpdateNote('The service is restarting…', 'warn');
 		return true;
 	}
 	if (phase === 'done') {
 		setUpdateNote(`Upgraded${to ? ` to ${to}` : ''} ✓`, 'ok');
-		if (updateApply) updateApply.hidden = true;
 		if (updateCheck) updateCheck.disabled = false;
 		return false;
 	}
 	if (phase === 'failed') {
 		setUpdateNote(`Upgrade failed: ${view.state?.error || 'unknown error'}. See ${log || 'the update log'}`, 'error');
-		// Give the button back so the user can retry.
-		if (updateApply) updateApply.disabled = false;
+		// The button is clickable again (red) so the upgrade can be retried.
 		if (updateCheck) updateCheck.disabled = false;
 		return false;
 	}
@@ -1674,6 +1746,15 @@ function renderUpdateState(view: UpdateStateView): boolean {
 /** Poll until the upgrade reports done/failed, or we run out of patience. */
 function watchUpdateProgress(): void {
 	stopStatusPolling();
+	upgradeView = null;
+	lastProgress = 0;
+	restartSeenAt = 0;
+	progressTicks = 0;
+	// The button itself is the indicator, so it is repainted once a second even
+	// between polls (the CSS transition smooths the fill).
+	progressTimer = window.setInterval(() => {
+		if (upgradeView) paintUpgradeButton(upgradeView);
+	}, 1000);
 	const startedAt = Date.now();
 	statusTimer = window.setInterval(() => {
 		void (async () => {
@@ -1681,6 +1762,9 @@ function watchUpdateProgress(): void {
 				const res = await fetch('/api/system/update/status');
 				if (!res.ok) return; // hub is mid-restart; try again on the next tick
 				const view = (await res.json().catch(() => ({}))) as UpdateStateView;
+				progressTicks += 1;
+				if (view.state?.phase === 'restarting' && !restartSeenAt) restartSeenAt = Date.now();
+				upgradeView = view;
 				const busy = renderUpdateState(view);
 				if (!busy) stopStatusPolling();
 			} catch {
@@ -1701,7 +1785,10 @@ async function loadUpdateStateOnce(): Promise<void> {
 		if (!res.ok) return;
 		const view = (await res.json().catch(() => ({}))) as UpdateStateView;
 		const phase = view.state?.phase;
-		if (phase === 'done' || phase === 'failed') renderUpdateState(view);
+		if (phase === 'done' || phase === 'failed') {
+			upgradeView = view;
+			renderUpdateState(view);
+		}
 	} catch {
 		/* status is a nicety; the check button still works */
 	}
