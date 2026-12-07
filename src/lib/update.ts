@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { lstatSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -23,8 +23,15 @@ const VERSION_REUSE_MS = 10 * 60_000;
  */
 export type UpdateMode = 'npm' | 'linked';
 
-/** Where the newest version was read from. `custom` = TMUX_WEB_UPDATE_URL. */
-export type UpdateSource = 'custom' | 'npm' | 'mirror' | 'github-raw' | 'github-api';
+/** Sources we can probe with plain fetch. */
+type FetchSource = 'npm' | 'mirror' | 'github-raw' | 'github-api';
+
+/**
+ * Where the newest version was read from. `custom` = TMUX_WEB_UPDATE_URL, and the
+ * `npm-cli*` ones are the last-ditch fallback through the npm CLI, which honours
+ * HTTPS_PROXY / .npmrc proxy settings that Node's fetch ignores.
+ */
+export type UpdateSource = 'custom' | FetchSource | 'npm-cli' | 'npm-cli-mirror';
 
 export type UpdateStatus = {
 	current: string;
@@ -33,6 +40,8 @@ export type UpdateStatus = {
 	canSelfUpdate: boolean;
 	mode: UpdateMode;
 	source?: UpdateSource;
+	/** Host:port of the proxy the environment points at, when one is configured. */
+	proxy?: string;
 	error?: string;
 };
 
@@ -44,13 +53,65 @@ const SOURCE_URLS: Record<BuiltinSource, string> = {
 	'github-api': `https://api.github.com/repos/${REPO}/tags?per_page=10`,
 };
 
-const NAME: Record<UpdateSource, string> = {
+const NAME: Record<string, string> = {
 	custom: 'custom',
 	npm: 'npm',
 	mirror: 'mirror',
 	'github-raw': 'github',
 	'github-api': 'github-api',
+	'npm-cli': 'npm-cli',
+	'npm-cli-mirror': 'npm-cli-mirror',
 };
+
+/** Registries the npm CLI fallback tries, in order. */
+const NPM_CLI_REGISTRIES: { source: UpdateSource; registry: string }[] = [
+	{ source: 'npm-cli', registry: 'https://registry.npmjs.org' },
+	{ source: 'npm-cli-mirror', registry: MIRROR_REGISTRY },
+];
+
+const NPM_CLI_TIMEOUT_MS = 15_000;
+
+/**
+ * `npm view` as a last resort: the CLI reads HTTPS_PROXY / HTTP_PROXY and the
+ * `.npmrc` proxy settings, so it still works on a machine where Node's fetch (which
+ * ignores them) times out on every URL.
+ */
+function npmViewVersion(registry: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		execFile(
+			'npm',
+			['view', PKG, 'version', '--registry', registry],
+			{ timeout: NPM_CLI_TIMEOUT_MS, env: process.env },
+			(error, stdout) => {
+				if (error) {
+					reject(new Error(error.killed || error.signal ? 'timeout' : error.message.split('\n')[0] || 'npm view failed'));
+					return;
+				}
+				const version = String(stdout).trim().split(/\s+/).pop() || '';
+				if (!/^\d+\.\d+\.\d+/.test(version)) {
+					reject(new Error('unparseable output'));
+					return;
+				}
+				resolve(version);
+			},
+		);
+	});
+}
+
+/** host:port of the configured proxy, with credentials and scheme stripped. */
+function proxyHint(): string | undefined {
+	for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy']) {
+		const value = process.env[key];
+		if (!value) continue;
+		try {
+			const url = new URL(value.includes('://') ? value : `http://${value}`);
+			return url.port ? `${url.hostname}:${url.port}` : url.hostname;
+		} catch {
+			return 'configured';
+		}
+	}
+	return undefined;
+}
 
 /**
  * A completely custom detection endpoint: any URL answering with either
@@ -68,8 +129,8 @@ function customUrl(): string | undefined {
  * `auto` (default) tries everything, `npm` / `mirror` pin one registry, `github`
  * means "the repository first, then its API".
  */
-/** The built-in sources (never `custom`, which is handled before these). */
-type BuiltinSource = Exclude<UpdateSource, 'custom'>;
+/** The built-in fetch sources (custom and the npm CLI are handled separately). */
+type BuiltinSource = FetchSource;
 
 function sourceOrder(): BuiltinSource[] {
 	const setting = (process.env.TMUX_WEB_UPDATE_SOURCE || 'auto').trim().toLowerCase();
@@ -182,7 +243,17 @@ async function resolveLatest(): Promise<{ source: UpdateSource; version: string 
 			failures.push(`${NAME[source]}: ${cause instanceof Error ? cause.message : String(cause)}`);
 		}
 	}
-	// A broken network is a normal answer here, not a 500.
+	// Nothing answered over fetch - most often a proxy that only the npm CLI knows
+	// about, or a network that only allows the registry. Try `npm view` last.
+	for (const entry of NPM_CLI_REGISTRIES) {
+		try {
+			const version = await npmViewVersion(entry.registry);
+			lastProbe = { at: Date.now(), source: entry.source, latest: version };
+			return { source: entry.source, version };
+		} catch (cause) {
+			failures.push(`${NAME[entry.source]}: ${cause instanceof Error ? cause.message : String(cause)}`);
+		}
+	}
 	return { error: failures.join('; ') || 'no update source configured' };
 }
 
@@ -191,6 +262,7 @@ export async function checkUpdate(): Promise<UpdateStatus> {
 	const mode = updateMode();
 	const resolved = await resolveLatest();
 	const latest = 'version' in resolved ? resolved.version : null;
+	const proxy = proxyHint();
 	return {
 		current,
 		latest,
@@ -198,7 +270,12 @@ export async function checkUpdate(): Promise<UpdateStatus> {
 		canSelfUpdate: mode === 'npm',
 		mode,
 		...(latest && 'source' in resolved ? { source: resolved.source } : {}),
-		...('error' in resolved ? { error: resolved.error } : {}),
+		...(proxy ? { proxy } : {}),
+		...('error' in resolved
+			? {
+					error: `Could not reach any update source. Behind a proxy, set HTTPS_PROXY (npm fallback supports it), or point TMUX_WEB_UPDATE_URL at a reachable endpoint. (${resolved.error})`,
+				}
+			: {}),
 	};
 }
 
@@ -209,7 +286,7 @@ export async function checkUpdate(): Promise<UpdateStatus> {
  * The install target follows the source that produced the version: a registry gets
  * `pkg@latest` (plus `--registry` for the mirror), GitHub gets the tagged commit.
  */
-export function startSelfUpdate(): { latest: string | null; source: UpdateSource } {
+export function startSelfUpdate(): { latest: string | null; source: UpdateSource; proxy?: string } {
 	if (updateMode() !== 'npm') {
 		throw new Error('self-update is disabled for a linked development install; install the package with npm first');
 	}
@@ -220,7 +297,7 @@ export function startSelfUpdate(): { latest: string | null; source: UpdateSource
 	// the source that answered, and a custom URL gives nothing to derive from.
 	const target =
 		source === 'github-raw' || source === 'github-api' ? `github:${REPO}#v${latest}` : `${PKG}@latest`;
-	const registry = source === 'mirror' ? ` --registry=${MIRROR_REGISTRY}` : '';
+	const registry = source === 'mirror' || source === 'npm-cli-mirror' ? ` --registry=${MIRROR_REGISTRY}` : '';
 	const script = [
 		`npm install -g ${target}${registry}`,
 		// Detached from this unit on purpose: restarting the service would otherwise
@@ -229,5 +306,6 @@ export function startSelfUpdate(): { latest: string | null; source: UpdateSource
 	].join(' && ');
 	const child = spawn('bash', ['-lc', script], { detached: true, stdio: 'ignore' });
 	child.unref();
-	return { latest, source };
+	const proxy = proxyHint();
+	return { latest, source, ...(proxy ? { proxy } : {}) };
 }

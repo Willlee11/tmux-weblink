@@ -1484,6 +1484,8 @@ type UpdateStatus = {
 	canSelfUpdate?: boolean;
 	mode?: string;
 	source?: string;
+	/** host:port of the proxy the hub sees in its environment, if any. */
+	proxy?: string;
 	error?: string;
 };
 
@@ -1494,11 +1496,16 @@ const UPDATE_SOURCE_LABEL: Record<string, string> = {
 	mirror: 'npmmirror',
 	'github-raw': 'GitHub',
 	'github-api': 'GitHub API',
+	'npm-cli': 'npm CLI',
+	'npm-cli-mirror': 'npm CLI (npmmirror)',
 };
 
-function viaSource(source?: string): string {
-	if (!source) return '';
-	return ` via ${UPDATE_SOURCE_LABEL[source] ?? source}`;
+/** " via npm, proxy 10.0.0.1:8080" - the proxy matters when the sources time out. */
+function viaSource(source?: string, proxy?: string): string {
+	const parts: string[] = [];
+	if (source) parts.push(`via ${UPDATE_SOURCE_LABEL[source] ?? source}`);
+	if (proxy) parts.push(`proxy ${proxy}`);
+	return parts.length ? ` ${parts.join(', ')}` : '';
 }
 
 function setUpdateNote(text: string, tone: '' | 'ok' | 'warn' | 'error' = ''): void {
@@ -1518,21 +1525,26 @@ async function checkForUpdates(): Promise<void> {
 		if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 		if (updateVersion && data.current) updateVersion.textContent = `v${data.current}`;
 		if (data.error || !data.latest) {
-			// Four sources were tried in turn; say which knob controls them.
+			// The hub already names the sources it tried and what to do about it.
 			setUpdateNote(
-				`Could not reach any update source (npm, mirror, github). Check your network, set TMUX_WEB_UPDATE_SOURCE, or point TMUX_WEB_UPDATE_URL at your own endpoint.${data.error ? ` (${data.error})` : ''}`,
+				data.error ||
+					'Could not reach any update source. Behind a proxy, set HTTPS_PROXY, or point TMUX_WEB_UPDATE_URL at a reachable endpoint.',
 				'error',
 			);
 			return;
 		}
+		const proxy = data.proxy;
 		if (!data.hasUpdate) {
-			setUpdateNote(`Up to date (${data.current}${viaSource(data.source)}).`, 'ok');
+			setUpdateNote(`Up to date (${data.current}${viaSource(data.source, proxy)}).`, 'ok');
 			return;
 		}
 		if (data.canSelfUpdate) {
 			// A custom URL only reports the version; the install itself still uses npm.
 			const caveat = data.source === 'custom' ? ' Detection only — the upgrade installs from npm.' : '';
-			setUpdateNote(`New version available: ${data.latest}${viaSource(data.source)} (installed ${data.current}).${caveat}`, 'warn');
+			setUpdateNote(
+				`New version available: ${data.latest}${viaSource(data.source, proxy)} (installed ${data.current}).${caveat}`,
+				'warn',
+			);
 			if (updateApply) {
 				updateApply.hidden = false;
 				updateApply.disabled = false;
@@ -1543,7 +1555,7 @@ async function checkForUpdates(): Promise<void> {
 		// A linked development install: say so plainly instead of offering a button
 		// that would replace the checkout on disk with the published package.
 		setUpdateNote(
-			`New version available: ${data.latest}${viaSource(data.source)}. This is a linked dev install (${data.mode}), so self-update is off — install with npm to enable it.`,
+			`New version available: ${data.latest}${viaSource(data.source, proxy)}. This is a linked dev install (${data.mode}), so self-update is off — install with npm to enable it.`,
 			'warn',
 		);
 	} catch (error) {
@@ -1560,11 +1572,17 @@ async function applyUpdate(): Promise<void> {
 	setUpdateNote('Starting the upgrade…');
 	try {
 		const res = await fetch('/api/system/update', { method: 'POST' });
-		const data = (await res.json().catch(() => ({}))) as { ok?: boolean; latest?: string | null; source?: string; error?: string };
+		const data = (await res.json().catch(() => ({}))) as {
+			ok?: boolean;
+			latest?: string | null;
+			source?: string;
+			proxy?: string;
+			error?: string;
+		};
 		if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
 		const from = data.source === 'custom' ? ' from npm' : '';
 		setUpdateNote(
-			`Upgrading${data.latest ? ` to ${data.latest}` : ''}${data.source === 'custom' ? from : viaSource(data.source)}… the service restarts by itself in a few seconds.`,
+			`Upgrading${data.latest ? ` to ${data.latest}` : ''}${data.source === 'custom' ? from : viaSource(data.source, data.proxy)}… the service restarts by itself in a few seconds.`,
 			'ok',
 		);
 	} catch (error) {
