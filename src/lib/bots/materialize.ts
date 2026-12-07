@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, statSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { getBotStore } from './store.js';
@@ -49,6 +49,35 @@ function readHostDefaults(hostAgent: string): HostDefaults {
 	} catch {
 		return empty;
 	}
+}
+
+/**
+ * Skills that live as files instead of being listed in a settings file:
+ * `<root>/<name>/SKILL.md` (a directory skill) or `<root>/<name>.md` (a loose one).
+ * Returns absolute paths, sorted, so the caller can hand them to Pi as-is.
+ */
+export function scanSkillDirs(root: string): string[] {
+	let entries: string[];
+	try {
+		entries = readdirSync(root);
+	} catch {
+		return [];
+	}
+	const out: string[] = [];
+	for (const entry of entries.sort()) {
+		const full = path.join(root, entry);
+		try {
+			const stat = statSync(full);
+			if (stat.isDirectory()) {
+				if (existsSync(path.join(full, 'SKILL.md'))) out.push(full);
+			} else if (stat.isFile() && entry.endsWith('.md')) {
+				out.push(full);
+			}
+		} catch {
+			/* unreadable entry: skip it */
+		}
+	}
+	return out;
 }
 
 /**
@@ -248,7 +277,19 @@ export function materialize(
 	// Two provenance layers: the bot's own (template + instance overrides) and - only
 	// when the instance opts in - the host agent's globals, appended after them.
 	const inheritGlobal = instance.overrides?.inheritGlobal === true;
-	const skills = mergeLayers(m.skills, inheritGlobal ? host.skills : []).map((ref) => resolveResource('skills', ref));
+	// Skills are usually directories on disk, not entries in a settings file, and a
+	// project keeps them under `.claude/skills` as often as under `.pi/skills`.
+	const globalSkills = inheritGlobal
+		? [...host.skills, ...scanSkillDirs(path.join(hostAgent, 'skills'))]
+		: [];
+	const projectSkills =
+		instance.projectResources === 'inherit'
+			? [
+					...scanSkillDirs(path.join(instance.projectPath, '.pi', 'skills')),
+					...scanSkillDirs(path.join(instance.projectPath, '.claude', 'skills')),
+				]
+			: [];
+	const skills = mergeLayers([...(m.skills || []), ...projectSkills], globalSkills).map((ref) => resolveResource('skills', ref));
 	const prompts = (m.prompts || []).map((ref) => resolveResource('prompts', ref));
 	const libraryExtensions = mergeLayers(m.extensions, inheritGlobal ? host.extensions : []).map((ref) =>
 		resolveResource('extensions', ref),

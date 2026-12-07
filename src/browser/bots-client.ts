@@ -2494,10 +2494,12 @@ type BotConfigResponse = {
 	} | null;
 	config: {
 		global: ConfigLists & { inherited: boolean };
-		project: ConfigLists & { inherited: boolean; path?: string };
+		project: ConfigLists & { inherited: boolean; path?: string; sources?: string[] };
 		template: ConfigLists;
 		instance: BotOverrides | null;
 		effective: ConfigLists & { tools?: { allow?: string[] }; systemLength?: number };
+		/** Everything a picker can offer: library + universal/project/template/instance. */
+		candidates?: ConfigLists;
 	};
 };
 
@@ -2551,6 +2553,110 @@ function configListField(label: string, values: string[], placeholder: string): 
 		wrap,
 		value: () => [...new Set(area.value.split('\n').map((entry) => entry.trim()).filter(Boolean))],
 	};
+}
+
+/** Absolute paths read better as their last two segments ("foo", "skills/foo"). */
+function chipLabel(value: string): string {
+	if (!value.includes('/')) return value;
+	const parts = value.split('/').filter(Boolean);
+	return parts.slice(-1)[0] || value;
+}
+
+/**
+ * A row of toggleable chips: one button per candidate, the checked ones carry an
+ * accent ring and a tick. `get()` keeps the candidates' own order so the payload is
+ * stable; `add()` appends a value that is not a candidate (a hand-typed path).
+ */
+function configCheckChips(
+	items: string[],
+	selected: Set<string>,
+	onChange: () => void,
+	badges?: Map<string, string>,
+): { element: HTMLElement; get: () => string[]; add: (value: string) => void } {
+	const wrap = el('div', 'bv-config-chips');
+	const order = [...items];
+	const set = new Set(selected);
+	const chipFor = (value: string, forcedBadge?: string): HTMLElement => {
+		const chip = el('button', 'bv-config-chip');
+		chip.type = 'button';
+		chip.title = value;
+		chip.appendChild(el('span', 'bv-chip-label', chipLabel(value)));
+		const badge = forcedBadge ?? badges?.get(value);
+		if (badge) chip.appendChild(el('span', 'bv-chip-badge', badge));
+		chip.classList.toggle('on', set.has(value));
+		chip.onclick = (event) => {
+			event.preventDefault();
+			if (set.has(value)) set.delete(value);
+			else set.add(value);
+			chip.classList.toggle('on', set.has(value));
+			onChange();
+		};
+		return chip;
+	};
+	for (const item of order) wrap.appendChild(chipFor(item));
+	return {
+		element: wrap,
+		get: () => order.filter((value) => set.has(value)),
+		add: (value: string) => {
+			const entry = value.trim();
+			if (!entry) return;
+			if (!order.includes(entry)) {
+				order.push(entry);
+				// A hand-typed value is not in any layer, so it is labelled as such.
+				wrap.appendChild(chipFor(entry, 'custom'));
+			}
+			set.add(entry);
+			const chips = wrap.querySelectorAll('button.bv-config-chip');
+			const index = order.indexOf(entry);
+			chips[index]?.classList.add('on');
+			onChange();
+		},
+	};
+}
+
+/** Textbox + Add: for paths and package specs that are not in the candidate list. */
+function configAddRow(placeholder: string, onAdd: (value: string) => void): HTMLElement {
+	const row = el('div', 'bv-chip-add');
+	const input = el('input', 'bv-input');
+	input.placeholder = placeholder;
+	const add = el('button', 'btn', 'Add');
+	const submit = (): void => {
+		const value = input.value.trim();
+		if (!value) return;
+		onAdd(value);
+		input.value = '';
+	};
+	add.onclick = submit;
+	input.onkeydown = (event) => {
+		if (event.key !== 'Enter') return;
+		event.preventDefault();
+		submit();
+	};
+	row.append(input, add);
+	return row;
+}
+
+/** Where a candidate comes from; the first matching layer wins. */
+function configBadges(
+	kind: 'skills' | 'extensions' | 'packages',
+	data: BotConfigResponse,
+): Map<string, string> {
+	const layers = data.config;
+	const template = new Set(layers.template[kind] || []);
+	const project = new Set(layers.project[kind] || []);
+	const global = new Set(layers.global[kind] || []);
+	const library = new Set<string>();
+	if (kind === 'skills') for (const skill of state.catalog?.skills ?? []) library.add(skill.path);
+	if (kind === 'extensions') for (const extension of state.catalog?.extensions ?? []) library.add(extension.path ?? extension.id);
+	const badges = new Map<string, string>();
+	for (const value of layers.candidates?.[kind] ?? []) {
+		if (template.has(value)) badges.set(value, 'template');
+		else if (project.has(value)) badges.set(value, value.includes('/.claude/') ? '.claude' : 'project');
+		else if (global.has(value)) badges.set(value, 'global');
+		else if (library.has(value)) badges.set(value, 'library');
+		else badges.set(value, 'custom');
+	}
+	return badges;
 }
 
 /** Only the fields the user actually touched are sent. */
@@ -2655,11 +2761,33 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 	body.appendChild(templateSection);
 
 	// ── instance layer (editable) ──
-	const instanceSection = configSection('This bot', 'overrides on top of the template');
-	const skillsField = configListField('Skills (one per line: library id or path)', baseSkills, 'code-review');
-	const extensionsField = configListField('Extensions (one per line)', baseExtensions, 'builtin:todo');
-	const packagesField = configListField('Packages (one per line)', basePackages, 'npm:pi-something');
-	instanceSection.append(skillsField.wrap, extensionsField.wrap, packagesField.wrap);
+	// The pickers start from what the bot actually gets: its own overrides, else the
+	// template, plus the layers it inherits - so nothing that is in effect looks
+	// unchecked.
+	const candidates = layers.candidates ?? { skills: [], extensions: [], packages: [] };
+	const initialSelection = (kind: 'skills' | 'extensions' | 'packages'): string[] => {
+		const own = overrides[kind];
+		const base = own ?? (kind === 'skills' ? baseSkills : kind === 'extensions' ? baseExtensions : basePackages);
+		const extra = [
+			...(baseInheritGlobal ? layers.global[kind] : []),
+			...(baseProject ? layers.project[kind] : []),
+		];
+		return [...new Set([...(base || []), ...extra])];
+	};
+	const instanceSection = configSection('This bot', 'tick what this bot should have; badges show where it comes from');
+	const makePicker = (kind: 'skills' | 'extensions' | 'packages', label: string, placeholder: string) => {
+		const selected = new Set(initialSelection(kind));
+		const field = el('div', 'bv-field');
+		field.appendChild(el('label', 'bv-label', label));
+		const chips = configCheckChips(candidates[kind] ?? [], selected, () => {}, configBadges(kind, data));
+		field.appendChild(chips.element);
+		field.appendChild(configAddRow(placeholder, (value) => chips.add(value)));
+		return { field, chips, initial: [...selected].sort() };
+	};
+	const skillsPicker = makePicker('skills', 'Skills', 'path or library id, e.g. /repo/.claude/skills/foo');
+	const extensionsPicker = makePicker('extensions', 'Extensions', 'builtin:todo or /path/to/ext.js');
+	const packagesPicker = makePicker('packages', 'Packages', 'npm:pi-something');
+	instanceSection.append(skillsPicker.field, extensionsPicker.field, packagesPicker.field);
 	body.appendChild(instanceSection);
 
 	// ── effective (read only) ──
@@ -2777,12 +2905,18 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 		const patch: Record<string, unknown> = {};
 		if (inheritGlobal.input.checked !== baseInheritGlobal) patch.inheritGlobal = inheritGlobal.input.checked;
 		if (inheritProject.input.checked !== baseProject) patch.projectResources = inheritProject.input.checked ? 'inherit' : 'ignore';
-		const skills = skillsField.value();
-		if (!sameList(skills, baseSkills)) patch.skills = skills;
-		const extensions = extensionsField.value();
-		if (!sameList(extensions, baseExtensions)) patch.extensions = extensions;
-		const packages = packagesField.value();
-		if (!sameList(packages, basePackages)) patch.packages = packages;
+		// Only a selection that differs from what the bot already had becomes an
+		// override; comparison is order-insensitive, the payload keeps chip order.
+		const pickChanged = (picker: { chips: { get: () => string[] }; initial: string[] }): string[] | null => {
+			const picked = picker.chips.get();
+			return sameList([...picked].sort(), picker.initial) ? null : picked;
+		};
+		const skills = pickChanged(skillsPicker);
+		if (skills) patch.skills = skills;
+		const extensions = pickChanged(extensionsPicker);
+		if (extensions) patch.extensions = extensions;
+		const packages = pickChanged(packagesPicker);
+		if (packages) patch.packages = packages;
 		// An empty box means "leave the template prompt alone" unless there already is
 		// an override, in which case clearing it removes that override.
 		if (systemArea.value !== baseSystem) patch.system = systemArea.value;

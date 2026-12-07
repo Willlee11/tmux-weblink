@@ -1,15 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import type { WebSocket } from 'ws';
 import { getBotStore } from './store.js';
 import { ensureSeedTemplates } from './seed-templates.js';
-import { materialize, THINKING_LEVELS } from './materialize.js';
+import { materialize, scanSkillDirs, THINKING_LEVELS } from './materialize.js';
 import { PiRpc } from './rpc.js';
 import { TelemetryTracker, type Usage } from './telemetry.js';
-import { buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
+import { BUILTIN_EXTENSIONS, buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
 import type {
 	Approval,
 	BotEvent,
@@ -112,6 +112,47 @@ function queueTexts(value: unknown): string[] {
 		})
 		.map((text) => text.replace(/\s+/g, ' ').trim())
 		.filter(Boolean);
+}
+
+/**
+ * Extension files in a directory, in the layout catalog.ts lists: `<name>.js|ts`
+ * or `<name>/index.js|ts`. Absolute paths, sorted.
+ */
+function scanExtensionDirs(root: string): string[] {
+	let entries: string[];
+	try {
+		entries = readdirSync(root);
+	} catch {
+		return [];
+	}
+	const out: string[] = [];
+	for (const entry of entries.sort()) {
+		const full = path.join(root, entry);
+		try {
+			const stat = statSync(full);
+			if (stat.isFile() && /\.(js|ts)$/.test(entry)) {
+				out.push(full);
+			} else if (stat.isDirectory() && ['index.ts', 'index.js'].some((file) => existsSync(path.join(full, file)))) {
+				out.push(full);
+			}
+		} catch {
+			/* unreadable entry: skip it */
+		}
+	}
+	return out;
+}
+
+/** Trim, drop blanks and duplicates, keep the first occurrence's order. */
+function uniqueList(values: (string | undefined)[]): string[] {
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const value of values) {
+		const entry = (value || '').trim();
+		if (!entry || seen.has(entry)) continue;
+		seen.add(entry);
+		out.push(entry);
+	}
+	return out;
 }
 
 /** Recent `pi --version` probes, so a dead PATH is reported once, not per bot. */
@@ -1055,10 +1096,20 @@ export class BotManager {
 	 */
 	effectiveConfig(id: string): {
 		global: { skills: string[]; extensions: string[]; packages: string[]; inherited: boolean };
-		project: { skills: string[]; extensions: string[]; packages: string[]; inherited: boolean; path?: string };
+		project: {
+			skills: string[];
+			extensions: string[];
+			packages: string[];
+			inherited: boolean;
+			path?: string;
+			/** Which skill directories actually exist (`.pi`, `.claude`). */
+			sources?: string[];
+		};
 		template: { skills: string[]; extensions: string[]; packages: string[] };
 		instance: NonNullable<BotInstance['overrides']> | null;
 		effective: { skills: string[]; extensions: string[]; packages: string[]; tools?: { allow?: string[]; deny?: string[] }; systemLength?: number };
+		/** Everything a picker could offer, aggregated from the library and the layers. */
+		candidates: { skills: string[]; extensions: string[]; packages: string[] };
 	} {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
@@ -1076,11 +1127,28 @@ export class BotManager {
 		};
 
 		const hostAgent = process.env.TMUX_WEB_BOTS_PI_HOME || path.join(os.homedir(), '.pi', 'agent');
-		const globalLists = readLists(path.join(hostAgent, 'settings.json'));
+		const declaredGlobal = readLists(path.join(hostAgent, 'settings.json'));
+		// Skills live on disk far more often than in a settings file.
+		const globalSkills = uniqueList([...declaredGlobal.skills, ...scanSkillDirs(path.join(hostAgent, 'skills'))]);
+		const globalLists = { ...declaredGlobal, skills: globalSkills };
 		const projectDir = path.join(inst.projectPath, '.pi');
-		const projectLists = readLists(path.join(projectDir, 'settings.json'));
+		const declaredProject = readLists(path.join(projectDir, 'settings.json'));
+		// A project keeps skills in `.pi/skills` and, just as often, `.claude/skills`.
+		const projectSkillSources: { label: string; dir: string }[] = [
+			{ label: '.pi', dir: path.join(projectDir, 'skills') },
+			{ label: '.claude', dir: path.join(inst.projectPath, '.claude', 'skills') },
+		];
+		const scannedProjectSkills = projectSkillSources.flatMap((source) => scanSkillDirs(source.dir));
+		const projectLists = { ...declaredProject, skills: uniqueList([...declaredProject.skills, ...scannedProjectSkills]) };
+		const projectSources = projectSkillSources.filter((source) => existsSync(source.dir)).map((source) => source.label);
 		const manifest = this.getTemplate(inst.templateId)?.manifest;
 		const agentSettings = readLists(path.join(this.store.agentDir(id), 'settings.json'));
+		const librarySkills = scanSkillDirs(path.join(this.store.root, 'library', 'skills'));
+		const libraryExtensions = [
+			...BUILTIN_EXTENSIONS,
+			...scanExtensionDirs(path.join(this.store.root, 'library', 'extensions')),
+		];
+		const overrides = inst.overrides ?? null;
 
 		let tools: { allow?: string[]; deny?: string[] } | undefined;
 		let systemLength: number | undefined;
@@ -1101,17 +1169,44 @@ export class BotManager {
 
 		return {
 			global: { ...globalLists, inherited: inst.overrides?.inheritGlobal === true },
-			project: { ...projectLists, inherited: inst.projectResources === 'inherit', path: projectDir },
+			project: {
+				...projectLists,
+				inherited: inst.projectResources === 'inherit',
+				path: projectDir,
+				...(projectSources.length ? { sources: projectSources } : {}),
+			},
 			template: {
 				skills: manifest?.skills ?? [],
 				extensions: manifest?.extensions ?? [],
 				packages: manifest?.packages ?? [],
 			},
-			instance: inst.overrides ?? null,
+			instance: overrides,
 			effective: {
 				...agentSettings,
 				...(tools ? { tools } : {}),
 				...(systemLength !== undefined ? { systemLength } : {}),
+			},
+			// Everything the pickers can offer, in one place: library + every layer.
+			candidates: {
+				skills: uniqueList([
+					...librarySkills,
+					...globalLists.skills,
+					...projectLists.skills,
+					...(manifest?.skills ?? []),
+					...(overrides?.skills ?? []),
+				]).sort(),
+				extensions: uniqueList([
+					...libraryExtensions,
+					...globalLists.extensions,
+					...projectLists.extensions,
+					...(manifest?.extensions ?? []),
+					...(overrides?.extensions ?? []),
+				]).sort(),
+				packages: uniqueList([
+					...globalLists.packages,
+					...(manifest?.packages ?? []),
+					...(overrides?.packages ?? []),
+				]),
 			},
 		};
 	}

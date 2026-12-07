@@ -1308,6 +1308,35 @@ export function renderShell(cfg: ShellConfig): string {
     border-radius: 999px; border: 1px solid var(--panel-border); color: var(--panel-muted);
     max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
+  /* Toggleable version of a config chip: ticked = in effect for this bot. */
+  button.bv-config-chip {
+    cursor: pointer; color: var(--page-fg); background: var(--panel-bg);
+    font-family: var(--font-mono); touch-action: manipulation;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  button.bv-config-chip:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  button.bv-config-chip:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: 1px; }
+  button.bv-config-chip.on {
+    border-color: var(--panel-accent);
+    background: color-mix(in srgb, var(--panel-accent) 16%, transparent);
+    color: var(--panel-accent);
+  }
+  button.bv-config-chip.on::before { content: '✓'; font-size: 9.5px; }
+  .bv-chip-label { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bv-chip-badge {
+    font-size: 8.5px; padding: 0 4px; border-radius: 999px; line-height: 1.5;
+    background: color-mix(in srgb, var(--panel-muted) 18%, transparent);
+    color: var(--panel-muted); letter-spacing: 0.03em; text-transform: uppercase;
+  }
+  button.bv-config-chip.on .bv-chip-badge {
+    background: color-mix(in srgb, var(--panel-accent) 20%, transparent);
+    color: var(--panel-accent);
+  }
+  /* Typed-in values: textbox + Add under the chips. */
+  .bv-chip-add { display: flex; gap: 6px; align-items: center; }
+  .bv-chip-add .bv-input { flex: 1 1 auto; min-width: 0; font-size: 11.5px; }
+  .bv-chip-add .btn { flex: 0 0 auto; height: 30px; }
+  @media (pointer: coarse) { button.bv-config-chip { min-height: 30px; } }
   .bv-config-empty { font-size: 11px; color: var(--panel-muted); opacity: 0.7; }
   .bv-config-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
   .bv-config-status { font-size: 11px; }
