@@ -240,7 +240,9 @@ function botStatusColor(bot: SidebarBot): string {
 
 function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	const row = document.createElement('div');
-	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}`;
+	// `active` marks the bot whose chat is on screen - same channel as a session row.
+	const activeBotId = (window as any).__activeBotId as string | null | undefined;
+	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}${bot.id === activeBotId ? ' active' : ''}`;
 	row.setAttribute('data-bot-id', bot.id);
 	row.dataset.status = bot.status;
 	row.title = `Bot · ${bot.status.replace(/_/g, ' ')}${bot.parentBotId ? ' · sub-bot' : ''} · ${bot.projectPath}`;
@@ -1472,8 +1474,23 @@ type UpdateStatus = {
 	hasUpdate?: boolean;
 	canSelfUpdate?: boolean;
 	mode?: string;
+	source?: string;
 	error?: string;
 };
+
+/** How the source that answered should read in the popover. */
+const UPDATE_SOURCE_LABEL: Record<string, string> = {
+	custom: 'custom URL',
+	npm: 'npm',
+	mirror: 'npmmirror',
+	'github-raw': 'GitHub',
+	'github-api': 'GitHub API',
+};
+
+function viaSource(source?: string): string {
+	if (!source) return '';
+	return ` via ${UPDATE_SOURCE_LABEL[source] ?? source}`;
+}
 
 function setUpdateNote(text: string, tone: '' | 'ok' | 'warn' | 'error' = ''): void {
 	if (!updateNote) return;
@@ -1491,16 +1508,22 @@ async function checkForUpdates(): Promise<void> {
 		const data = (await res.json().catch(() => ({}))) as UpdateStatus;
 		if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
 		if (updateVersion && data.current) updateVersion.textContent = `v${data.current}`;
-		if (data.error) {
-			setUpdateNote(`Could not reach the npm registry: ${data.error}`, 'error');
+		if (data.error || !data.latest) {
+			// Four sources were tried in turn; say which knob controls them.
+			setUpdateNote(
+				`Could not reach any update source (npm, mirror, github). Check your network, set TMUX_WEB_UPDATE_SOURCE, or point TMUX_WEB_UPDATE_URL at your own endpoint.${data.error ? ` (${data.error})` : ''}`,
+				'error',
+			);
 			return;
 		}
 		if (!data.hasUpdate) {
-			setUpdateNote(`Up to date (${data.current}).`, 'ok');
+			setUpdateNote(`Up to date (${data.current}${viaSource(data.source)}).`, 'ok');
 			return;
 		}
 		if (data.canSelfUpdate) {
-			setUpdateNote(`New version available: ${data.latest} (installed ${data.current}).`, 'warn');
+			// A custom URL only reports the version; the install itself still uses npm.
+			const caveat = data.source === 'custom' ? ' Detection only — the upgrade installs from npm.' : '';
+			setUpdateNote(`New version available: ${data.latest}${viaSource(data.source)} (installed ${data.current}).${caveat}`, 'warn');
 			if (updateApply) {
 				updateApply.hidden = false;
 				updateApply.disabled = false;
@@ -1510,7 +1533,10 @@ async function checkForUpdates(): Promise<void> {
 		}
 		// A linked development install: say so plainly instead of offering a button
 		// that would replace the checkout on disk with the published package.
-		setUpdateNote(`New version available: ${data.latest}. This is a linked dev install (${data.mode}), so self-update is off — install with npm to enable it.`, 'warn');
+		setUpdateNote(
+			`New version available: ${data.latest}${viaSource(data.source)}. This is a linked dev install (${data.mode}), so self-update is off — install with npm to enable it.`,
+			'warn',
+		);
 	} catch (error) {
 		setUpdateNote(error instanceof Error ? error.message : String(error), 'error');
 	} finally {
@@ -1525,9 +1551,13 @@ async function applyUpdate(): Promise<void> {
 	setUpdateNote('Starting the upgrade…');
 	try {
 		const res = await fetch('/api/system/update', { method: 'POST' });
-		const data = (await res.json().catch(() => ({}))) as { ok?: boolean; latest?: string | null; error?: string };
+		const data = (await res.json().catch(() => ({}))) as { ok?: boolean; latest?: string | null; source?: string; error?: string };
 		if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
-		setUpdateNote(`Upgrading${data.latest ? ` to ${data.latest}` : ''}… the service restarts by itself in a few seconds.`, 'ok');
+		const from = data.source === 'custom' ? ' from npm' : '';
+		setUpdateNote(
+			`Upgrading${data.latest ? ` to ${data.latest}` : ''}${data.source === 'custom' ? from : viaSource(data.source)}… the service restarts by itself in a few seconds.`,
+			'ok',
+		);
 	} catch (error) {
 		setUpdateNote(error instanceof Error ? error.message : String(error), 'error');
 		updateApply.disabled = false;
