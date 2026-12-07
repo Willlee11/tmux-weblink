@@ -1082,6 +1082,20 @@ export class BotManager {
 		return inst;
 	}
 
+	/**
+	 * Interrupt the current run without killing Pi: the process stays up, the session
+	 * goes back to idle and the message queue is left alone. `ok: false` means there
+	 * was no runtime to interrupt (nothing to do, not an error).
+	 */
+	async abort(id: string): Promise<{ ok: boolean }> {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const rpc = this.runtimes.get(id);
+		if (!rpc) return { ok: false };
+		await rpc.request({ type: 'abort' }, 30_000);
+		return { ok: true };
+	}
+
 	resume(id: string): void {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');

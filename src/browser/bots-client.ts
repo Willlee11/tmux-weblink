@@ -802,9 +802,13 @@ function buildView(): void {
 	const resume = menuItem('', 'refresh', 'Resume bot', () =>
 		withActive((id) => api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true))),
 	);
-	const stop = menuItem('', 'stop', 'Stop run', () =>
+	// The endpoint stops the whole tree (cascade defaults to true), so the label says
+	// so: "Stop run" read like it only ended the current turn.
+	const stop = menuItem('', 'stop', 'Stop bot + sub-bots', () =>
 		withActive((id) => api(`/api/bots/${id}/stop`, { method: 'POST' }).then(() => refresh(true))),
 	);
+	stop.title = 'Stop this bot and every bot it spawned';
+	stop.setAttribute('aria-label', stop.title);
 	const del = menuItem('danger', 'delete', 'Delete bot', () => {
 		if (!state.activeId) return;
 		if (!confirm('Delete this bot and its session?')) return;
@@ -1282,6 +1286,35 @@ function suggestionKeydown(event: KeyboardEvent): boolean {
 		closeSuggestions();
 		return true;
 	}
+	return false;
+}
+
+/** Esc: interrupt the run, leaving the Pi process (and its session) alive. */
+async function abortRun(): Promise<void> {
+	const id = state.activeId;
+	if (!id) return;
+	setComposerError(null);
+	try {
+		const res = await api<{ ok?: boolean }>(`/api/bots/${id}/abort`, { method: 'POST' });
+		pushItem({
+			kind: 'notice',
+			level: 'warn',
+			text: res.ok ? 'Run aborted' : 'Nothing to abort: the bot is not running',
+		});
+	} catch (error) {
+		setComposerError(error instanceof Error ? error.message : String(error));
+	}
+}
+
+/**
+ * True when something modal owns Escape right now: a dialog is open, or the
+ * composer's suggestion list is showing (suggestionKeydown closes it).
+ */
+function escapeIsTaken(): boolean {
+	const modal = document.getElementById('bots-modal');
+	if (modal && !modal.hidden) return true;
+	const suggest = document.getElementById('bv-suggest');
+	if (suggest && !suggest.hidden) return true;
 	return false;
 }
 
@@ -3176,6 +3209,19 @@ export function initBots(): void {
 		},
 		true,
 	);
+	// Esc interrupts the current run. Deliberately last in line: a dialog or the
+	// suggestion list owns Escape while it is open, and anything outside the bots
+	// view is not ours to handle.
+	document.addEventListener('keydown', (event) => {
+		if (event.key !== 'Escape' || event.defaultPrevented) return;
+		if (document.getElementById('bots-view')?.hidden) return;
+		if (escapeIsTaken()) return;
+		const bot = activeBot();
+		if (!bot || !['running', 'starting'].includes(bot.status)) return;
+		event.preventDefault();
+		void abortRun();
+	});
+
 	// The header has no close button: switching to Files (or opening a file) is
 	// the other way out of the chat view, next to picking a session.
 	document.addEventListener('click', (event) => {
