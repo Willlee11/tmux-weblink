@@ -1254,8 +1254,6 @@ function closeBot(): void {
 	// browser can still start in that folder.
 	const closing = activeBot();
 	if (closing) (window as any).__lastBotPath = closing.projectPath;
-	// Nothing is open any more: drop the row highlight with the next sidebar paint.
-	(window as any).__activeBotId = null;
 	toggleModelMenu(false);
 	if (state.activeId) {
 		state.eventsAll.delete(state.activeId);
@@ -1292,9 +1290,6 @@ function closeBot(): void {
 
 async function openBot(id: string): Promise<void> {
 	state.activeId = id;
-	// The sidebar renders bot rows; it needs to know which one is on screen before
-	// the repaint below runs, otherwise no row ever gets the `active` class.
-	(window as any).__activeBotId = id;
 	saveLastView({ kind: 'bot', id });
 	// Opening a bot counts as reading it: the sidebar colour goes back to grey.
 	markBotSeen(id, activeBot()?.updatedAt);

@@ -241,7 +241,13 @@ function botStatusColor(bot: SidebarBot): string {
 function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	const row = document.createElement('div');
 	// `active` marks the bot whose chat is on screen - same channel as a session row.
-	const activeBotId = (window as any).__activeBotId as string | null | undefined;
+	// The current view is the only source of truth: the record says which bot, the
+	// bots view's visibility says whether that chat is still the one being shown
+	// (switching to Files or to a session hides it). Reading window state here used
+	// to go stale and kept a bot lit after the reader had left it.
+	const botsView = document.getElementById('bots-view');
+	const view = readLastView();
+	const activeBotId = botsView && !botsView.hidden && view?.kind === 'bot' ? view.id : null;
 	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}${bot.id === activeBotId ? ' active' : ''}`;
 	row.setAttribute('data-bot-id', bot.id);
 	row.dataset.status = bot.status;
