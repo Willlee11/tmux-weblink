@@ -46,6 +46,8 @@ export type TemplateManifest = {
 	orchestrator?: boolean;
 	binaryPath?: string;
 	meta?: { icon?: string; accent?: string };
+	/** Which revision of the bundled template this is (see seed-templates.ts). */
+	seedVersion?: number;
 };
 
 export type Template = {
