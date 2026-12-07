@@ -1455,6 +1455,89 @@ function refreshViewportInfo(): void {
 		standalone ? 'standalone' : 'browser',
 	].join(' · ');
 }
+// ── Updates (settings popover) ──
+// The registry check is on demand (it hits the network) and the upgrade is only
+// offered when the global install is a real npm directory: `npm install -g .` makes
+// it a symlink into a checkout, and reinstalling from npm would discard those
+// local changes.
+
+const updateVersion = document.getElementById('set-update-version');
+const updateNote = document.getElementById('set-update-note');
+const updateCheck = document.getElementById('set-update-check') as HTMLButtonElement | null;
+const updateApply = document.getElementById('set-update-apply') as HTMLButtonElement | null;
+
+type UpdateStatus = {
+	current?: string;
+	latest?: string | null;
+	hasUpdate?: boolean;
+	canSelfUpdate?: boolean;
+	mode?: string;
+	error?: string;
+};
+
+function setUpdateNote(text: string, tone: '' | 'ok' | 'warn' | 'error' = ''): void {
+	if (!updateNote) return;
+	updateNote.textContent = text;
+	updateNote.className = `settings-update-note${tone ? ` ${tone}` : ''}`;
+}
+
+async function checkForUpdates(): Promise<void> {
+	if (!updateCheck) return;
+	updateCheck.disabled = true;
+	if (updateApply) updateApply.hidden = true;
+	setUpdateNote('Checking the npm registry…');
+	try {
+		const res = await fetch('/api/system/update');
+		const data = (await res.json().catch(() => ({}))) as UpdateStatus;
+		if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+		if (updateVersion && data.current) updateVersion.textContent = `v${data.current}`;
+		if (data.error) {
+			setUpdateNote(`Could not reach the npm registry: ${data.error}`, 'error');
+			return;
+		}
+		if (!data.hasUpdate) {
+			setUpdateNote(`Up to date (${data.current}).`, 'ok');
+			return;
+		}
+		if (data.canSelfUpdate) {
+			setUpdateNote(`New version available: ${data.latest} (installed ${data.current}).`, 'warn');
+			if (updateApply) {
+				updateApply.hidden = false;
+				updateApply.disabled = false;
+				updateApply.textContent = `Upgrade to ${data.latest}`;
+			}
+			return;
+		}
+		// A linked development install: say so plainly instead of offering a button
+		// that would replace the checkout on disk with the published package.
+		setUpdateNote(`New version available: ${data.latest}. This is a linked dev install (${data.mode}), so self-update is off — install with npm to enable it.`, 'warn');
+	} catch (error) {
+		setUpdateNote(error instanceof Error ? error.message : String(error), 'error');
+	} finally {
+		updateCheck.disabled = false;
+	}
+}
+
+async function applyUpdate(): Promise<void> {
+	if (!updateApply) return;
+	updateApply.disabled = true;
+	if (updateCheck) updateCheck.disabled = true;
+	setUpdateNote('Starting the upgrade…');
+	try {
+		const res = await fetch('/api/system/update', { method: 'POST' });
+		const data = (await res.json().catch(() => ({}))) as { ok?: boolean; latest?: string | null; error?: string };
+		if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`);
+		setUpdateNote(`Upgrading${data.latest ? ` to ${data.latest}` : ''}… the service restarts by itself in a few seconds.`, 'ok');
+	} catch (error) {
+		setUpdateNote(error instanceof Error ? error.message : String(error), 'error');
+		updateApply.disabled = false;
+		if (updateCheck) updateCheck.disabled = false;
+	}
+}
+
+updateCheck?.addEventListener('click', () => void checkForUpdates());
+updateApply?.addEventListener('click', () => void applyUpdate());
+
 document.getElementById('settings-popover')?.addEventListener('click', () => setTimeout(refreshViewportInfo, 0));
 window.visualViewport?.addEventListener('resize', refreshViewportInfo);
 if (forceNarrowToggle) {

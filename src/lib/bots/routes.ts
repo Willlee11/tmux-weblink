@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { BotManager, PromptImage } from './manager.js';
 import { exportBots, importBots, type BotsBundle } from './transfer.js';
+import { checkUpdate, startSelfUpdate } from '../update.js';
 
 type Guard = () => MiddlewareHandler;
 
@@ -51,6 +52,20 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	};
 	const botOrUser = () => anyAuth;
 	const userOnly = () => userAuth();
+
+	// ── self update (user only) ────────────────────────────────────────────
+	// Lives here because this module already has the user-only guard wired up; the
+	// paths are /api/system/*, not /api/bots/*.
+	app.get('/api/system/update', userOnly(), async (c) => c.json(await checkUpdate()));
+
+	app.post('/api/system/update', userOnly(), (c) => {
+		try {
+			// Returns immediately; the upgrade runs detached and restarts the service.
+			return c.json({ ok: true, ...startSelfUpdate() });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
 
 	// ── catalog & templates (user only) ────────────────────────────────────
 	app.get('/api/bots/catalog', userOnly(), async (c) => c.json(await manager.catalog()));

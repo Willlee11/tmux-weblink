@@ -290,8 +290,11 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-bot-plus { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 1px solid currentColor; border-radius: 5px; }
   .file-tree-bot-plus svg { width: 11px; height: 11px; }
 
-  /* Bots merged into session groups */
-  .session-item.bot-item { border-left: 2px solid color-mix(in srgb, var(--bot-status, var(--panel-accent)) 45%, transparent); }
+  /* Bots merged into session groups. The left bar carries the run state; it is an
+     inset shadow rather than a border so the row width never shifts. */
+  .session-item.bot-item {
+    box-shadow: inset 3px 0 0 color-mix(in srgb, var(--bot-status, var(--panel-accent)) 80%, transparent);
+  }
   /* The bot glyph carries the run state (colour set per row in shell-client). */
   /* Sub-bots sit under their parent, indented and marked. */
   .session-item.bot-item.bot-child { padding-left: 24px; }
@@ -304,19 +307,13 @@ export function renderShell(cfg: ShellConfig): string {
     fill: var(--bot-status, var(--panel-accent));
     transition: fill 0.2s;
   }
-  /* A live or blocked bot also tints its row, so the state reads at a glance
-     rather than from a 17px glyph alone. */
-  .session-item.bot-item[data-status="running"],
-  .session-item.bot-item[data-status="waiting_approval"],
-  .session-item.bot-item[data-status="waiting_input"],
-  .session-item.bot-item[data-status="failed"] {
-    background: color-mix(in srgb, var(--bot-status) 9%, transparent);
-  }
-  .session-item.bot-item[data-status="running"]:hover,
-  .session-item.bot-item[data-status="waiting_approval"]:hover,
-  .session-item.bot-item[data-status="waiting_input"]:hover,
-  .session-item.bot-item[data-status="failed"]:hover {
-    background: color-mix(in srgb, var(--bot-status) 15%, transparent);
+  /* One visual channel per meaning: the row background says "this is the session
+     you are looking at", the bar and the glyph say what the bot is doing. Without
+     this the status tint outranked .session-item.active and the open row was
+     impossible to pick out. */
+  .session-item.bot-item.active {
+    background: color-mix(in srgb, var(--panel-accent) 12%, transparent);
+    color: var(--panel-accent); font-weight: 500;
   }
   /* Waiting on you: breathe, so a running conversation is noticed without a badge. */
   @media (prefers-reduced-motion: no-preference) {
@@ -704,6 +701,31 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .settings-item .toggle.on::after { transform: translateX(16px); }
   .settings-divider { border: none; border-top: 1px solid var(--panel-border); margin: 6px 0; }
+  /* Update block: current version, a check button, and (npm installs only) upgrade. */
+  .settings-update { padding: 2px 8px 4px; }
+  .settings-update-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: var(--text-xs); color: var(--panel-muted);
+    text-transform: uppercase; letter-spacing: 0.04em;
+  }
+  .settings-update-version { font-family: var(--font-mono); text-transform: none; }
+  .settings-update-note { margin: 4px 0 6px; font-size: var(--text-xs); line-height: 1.5; color: var(--panel-muted); }
+  .settings-update-note.ok { color: var(--panel-success); }
+  .settings-update-note.warn { color: #e0a23c; }
+  .settings-update-note.error { color: var(--panel-danger, #e5534b); }
+  .settings-update-actions { display: flex; gap: 6px; }
+  .settings-update-btn {
+    flex: 1 1 auto; padding: 7px 10px; border-radius: 8px;
+    border: 1px solid var(--panel-border);
+    background: color-mix(in srgb, var(--panel-accent) 8%, transparent);
+    color: var(--page-fg); font: inherit; font-size: var(--text-xs);
+    cursor: pointer; touch-action: manipulation;
+  }
+  .settings-update-btn:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
+  .settings-update-btn.primary { background: var(--panel-accent); border-color: var(--panel-accent); color: #fff; font-weight: 600; }
+  .settings-update-btn.primary:hover { color: #fff; filter: brightness(1.05); }
+  .settings-update-btn:disabled { opacity: 0.55; cursor: default; }
+  .settings-update-btn[hidden] { display: none; }
   .theme-option {
     display: flex; align-items: center; gap: 8px;
     width: 100%; min-height: 36px; padding: 8px 12px; border-radius: 8px;
@@ -1601,6 +1623,18 @@ export function renderShell(cfg: ShellConfig): string {
     <span>Needs you</span>
     <span id="bots-inbox-badge" style="display:none;background:#e0a23c;color:#1b1b1b;border-radius:9px;padding:0 6px;font-size:10px;line-height:15px"></span>
   </button>
+  <hr class="settings-divider" />
+  <div class="settings-update">
+    <div class="settings-update-head">
+      <span>Updates</span>
+      <span class="settings-update-version" id="set-update-version">v${version}</span>
+    </div>
+    <div class="settings-update-note" id="set-update-note">Check the npm registry for a newer release.</div>
+    <div class="settings-update-actions">
+      <button type="button" class="settings-update-btn" id="set-update-check">Check for updates</button>
+      <button type="button" class="settings-update-btn primary" id="set-update-apply" hidden>Upgrade</button>
+    </div>
+  </div>
   <hr class="settings-divider" />
   <a href="/settings" class="settings-item" id="set-settings-link" style="cursor:pointer;color:inherit;text-decoration:none">
     <span>Settings</span>
