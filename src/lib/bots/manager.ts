@@ -938,6 +938,51 @@ export class BotManager {
 		return inst;
 	}
 
+	/**
+	 * Template -> instance: discard every override so the bot follows the template
+	 * again (including prompt edits made in the template since it was created).
+	 * The change only reaches Pi on the next materialize, hence `needsRestart`.
+	 */
+	syncFromTemplate(id: string): { needsRestart: boolean } {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const hadOverrides = Boolean(inst.overrides && Object.keys(inst.overrides).length);
+		if (!hadOverrides) return { needsRestart: false };
+		delete inst.overrides;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return { needsRestart: this.runtimes.has(id) };
+	}
+
+	/**
+	 * Instance -> template: fold this bot's editable settings into the template it
+	 * came from, then drop the overrides (they are the template default now). The
+	 * store snapshots the previous revision into `.history`, so the template can be
+	 * rolled back by hand. `inheritGlobal` stays out: that is a per-bot decision.
+	 */
+	overwriteTemplateFromInstance(id: string): { templateId: string; templateName: string } {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const template = this.getTemplate(inst.templateId);
+		if (!template) throw new Error('template not found');
+		const overrides = inst.overrides || {};
+		const manifest: TemplateManifest = { ...template.manifest };
+		if (overrides.system !== undefined) manifest.system = overrides.system;
+		if (overrides.skills !== undefined) manifest.skills = cleanList(overrides.skills);
+		if (overrides.extensions !== undefined) manifest.extensions = cleanList(overrides.extensions);
+		if (overrides.packages !== undefined) manifest.packages = cleanList(overrides.packages);
+		if (overrides.tools) {
+			// Same merge rule as materialize: a key present on the instance replaces the
+			// template array, a missing one keeps what the template had.
+			manifest.tools = { ...(template.manifest.tools || {}), ...overrides.tools };
+		}
+		const saved = this.store.saveTemplate({ id: template.id, manifest });
+		delete inst.overrides;
+		inst.updatedAt = new Date().toISOString();
+		this.store.saveInstance(inst);
+		return { templateId: saved.id, templateName: saved.manifest.name };
+	}
+
 	/** Switch whether the bot also sees the project's `.pi` resources. */
 	setProjectResources(id: string, resources: BotInstance['projectResources']): BotInstance {
 		const inst = this.store.getInstance(id);

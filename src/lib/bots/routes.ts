@@ -479,6 +479,25 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		}
 	});
 
+	// Template <-> instance: pull the template in, or push this bot's settings out.
+	app.post('/api/bots/:id/template/sync', userOnly(), (c) => {
+		try {
+			const result = manager.syncFromTemplate(c.req.param('id'));
+			return c.json({ ok: true, ...result });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
+	app.post('/api/bots/:id/template/overwrite', userOnly(), (c) => {
+		try {
+			const result = manager.overwriteTemplateFromInstance(c.req.param('id'));
+			return c.json({ ok: true, ...result });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
 	app.post('/api/bots/:id/config/reset', userOnly(), async (c) => {
 		const id = c.req.param('id');
 		try {

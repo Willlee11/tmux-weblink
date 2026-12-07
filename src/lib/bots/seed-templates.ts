@@ -2,11 +2,15 @@
  * Bot templates that ship with the package.
  *
  * They are seeded into the data directory on first start, so a fresh install has an
- * orchestrator plus the usual worker roles without hand-building them. Seeding is
- * additive only: a template whose name already exists is never overwritten, so the
- * edits (and deletions) a user makes in the UI survive upgrades. `seedVersion` marks
- * which revision a shipped template is at, so a future updater can offer the newer
- * one instead of leaving stale prompts behind.
+ * orchestrator plus the usual worker roles without hand-building them.
+ *
+ * `seedVersion` turns seeding into an upgrade path: a shipped template with a higher
+ * version replaces the stored one with the same name (the store snapshots the old
+ * file into `templates/.history/<id>/` first, so the previous revision can be
+ * restored by hand). A template the user edited is therefore replaced by the
+ * bundled revision when its version is bumped - the edits live on in the snapshot,
+ * not in place. A template whose stored version is equal or higher is left alone,
+ * and one the user deleted comes back on the next start.
  */
 import type { Template, TemplateManifest } from './types.js';
 
@@ -78,17 +82,21 @@ export const SEED_TEMPLATES: TemplateManifest[] = [
 /** The slice of the bot store this needs, so the module stays dependency-free. */
 type TemplateStore = {
 	listTemplates(): Template[];
-	saveTemplate(input: { manifest: TemplateManifest }): Template;
+	saveTemplate(input: { id?: string; manifest: TemplateManifest }): Template;
 };
 
-/** Create any shipped template the store does not know yet. Safe on every start. */
+/** Create missing shipped templates and upgrade outdated ones. Safe on every start. */
 export function ensureSeedTemplates(store: TemplateStore): void {
-	const existing = new Set(store.listTemplates().map((template) => template.manifest.name));
+	const byName = new Map(store.listTemplates().map((template) => [template.manifest.name, template]));
 	for (const manifest of SEED_TEMPLATES) {
-		if (existing.has(manifest.name)) continue;
+		const existing = byName.get(manifest.name);
+		const seedVersion = manifest.seedVersion ?? 0;
+		if (existing && (existing.manifest.seedVersion ?? 0) >= seedVersion) continue;
 		try {
-			store.saveTemplate({ manifest });
-			existing.add(manifest.name);
+			// Same id when upgrading, so the store keeps its history/timestamps and
+			// snapshots the revision being replaced.
+			const saved = existing ? store.saveTemplate({ id: existing.id, manifest }) : store.saveTemplate({ manifest });
+			byName.set(manifest.name, saved);
 		} catch {
 			/* one unwritable template must not block the others */
 		}

@@ -334,6 +334,59 @@ function markActiveBotRow(id: string | null): void {
 	}
 }
 
+// ── composer drafts ────────────────────────────────────────────────────────
+// A half-written message belongs to the bot it was typed for: keep it per bot so
+// switching away (or reloading) does not throw it away.
+
+const DRAFT_PREFIX = 'tmuxweb.draft.';
+let draftTimer = 0;
+
+function saveDraft(botId: string, text: string): void {
+	try {
+		if (text.trim()) localStorage.setItem(`${DRAFT_PREFIX}${botId}`, text);
+		else localStorage.removeItem(`${DRAFT_PREFIX}${botId}`);
+	} catch {
+		/* private mode / quota: drafts simply do not persist */
+	}
+}
+
+function loadDraft(botId: string): string {
+	try {
+		return localStorage.getItem(`${DRAFT_PREFIX}${botId}`) ?? '';
+	} catch {
+		return '';
+	}
+}
+
+function clearDraft(botId: string): void {
+	try {
+		localStorage.removeItem(`${DRAFT_PREFIX}${botId}`);
+	} catch {
+		/* ignore */
+	}
+}
+
+/** Debounced: typing should not hit localStorage on every keystroke. */
+function scheduleDraftSave(botId: string, text: string): void {
+	if (draftTimer) window.clearTimeout(draftTimer);
+	draftTimer = window.setTimeout(() => {
+		draftTimer = 0;
+		saveDraft(botId, text);
+	}, 300);
+}
+
+/** Hand the field's current text to `botId` right now (used when leaving a bot). */
+function stashComposerDraft(botId: string | null): void {
+	if (!botId) return;
+	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
+	if (!input) return;
+	if (draftTimer) {
+		window.clearTimeout(draftTimer);
+		draftTimer = 0;
+	}
+	saveDraft(botId, input.value);
+}
+
 // ── state publishing ───────────────────────────────────────────────────────
 function renderSidebar(): void {
 	// Bot rows live inside the session folder groups; here we only publish state
@@ -911,6 +964,7 @@ function buildView(): void {
 		setComposerError(null);
 		autoGrow(input);
 		refreshSuggestions();
+		if (state.activeId) scheduleDraftSave(state.activeId, input.value);
 	};
 	input.onclick = () => refreshSuggestions();
 	input.addEventListener('paste', (event) => {
@@ -1268,6 +1322,7 @@ async function sendInput(): Promise<void> {
 			method: 'POST',
 			body: JSON.stringify({ text: message, images: outgoing.length ? outgoing.map(({ data, mimeType }) => ({ data, mimeType })) : undefined }),
 		});
+		clearDraft(botId);
 	} catch (error) {
 		// Roll the optimistic bubble back and hand the text (and images) back.
 		const current = state.items.get(botId) || [];
@@ -1277,6 +1332,8 @@ async function sendInput(): Promise<void> {
 		if (!input.value) {
 			input.value = text;
 			autoGrow(input);
+			// The text is back in the field: keep it as the draft too.
+			saveDraft(botId, text);
 		}
 		if (attachments.length === 0 && outgoing.length) {
 			attachments.push(...outgoing);
@@ -1299,6 +1356,9 @@ function closeBot(): void {
 	// browser can still start in that folder.
 	const closing = activeBot();
 	if (closing) (window as any).__lastBotPath = closing.projectPath;
+	// Keep the half-written message: the reader is leaving, not discarding. (A sent
+	// message clears its draft in sendInput.)
+	if (state.activeId) stashComposerDraft(state.activeId);
 	toggleModelMenu(false);
 	// Leaving the chat clears the highlight immediately, before any repaint.
 	markActiveBotRow(null);
@@ -1336,6 +1396,8 @@ function closeBot(): void {
 }
 
 async function openBot(id: string): Promise<void> {
+	// Park whatever is half-typed for the bot we are leaving before switching.
+	if (state.activeId && state.activeId !== id) stashComposerDraft(state.activeId);
 	state.activeId = id;
 	saveLastView({ kind: 'bot', id });
 	// Opening a bot counts as reading it: the sidebar colour goes back to grey.
@@ -1361,7 +1423,7 @@ async function openBot(id: string): Promise<void> {
 	closeSuggestions();
 	const composerInput = document.getElementById('bots-input') as HTMLTextAreaElement | null;
 	if (composerInput) {
-		composerInput.value = '';
+		composerInput.value = loadDraft(id);
 		autoGrow(composerInput);
 	}
 	setComposerError(null);
@@ -2636,14 +2698,20 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 
 	// ── footer ──
 	const footer = el('div', 'bv-config-actions');
-	const resetBtn = el('button', 'btn', 'Reset to template');
+	const syncBtn = el('button', 'btn', 'Sync from template');
+	syncBtn.title = 'Discard this bot\'s overrides and follow its template';
+	const overwriteBtn = el('button', 'btn', 'Overwrite template');
+	overwriteBtn.title = 'Write this bot\'s settings into its template';
 	const saveBtn = el('button', 'btn primary', 'Save');
 	const closeBtn = el('button', 'btn', 'Close');
 	closeBtn.onclick = () => closeModal();
-	resetBtn.onclick = () => {
-		if (!confirm('Reset every override on this bot back to its template?')) return;
-		resetBtn.disabled = true;
-		void api<{ needsRestart?: boolean }>(`/api/bots/${id}/config/reset`, { method: 'POST' })
+
+	// Template -> instance: the bot forgets its overrides and follows the template
+	// (including prompt edits made there since the bot was created).
+	syncBtn.onclick = () => {
+		if (!confirm('Discard every override on this bot and follow the template?')) return;
+		syncBtn.disabled = true;
+		void api<{ needsRestart?: boolean }>(`/api/bots/${id}/template/sync`, { method: 'POST' })
 			.then(async (res) => {
 				await refresh();
 				await openBotSettings();
@@ -2651,7 +2719,25 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 			})
 			.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)))
 			.finally(() => {
-				resetBtn.disabled = false;
+				syncBtn.disabled = false;
+			});
+	};
+
+	// Instance -> template: the settings become the template default, so every other
+	// bot from that template picks them up on its next restart.
+	overwriteBtn.onclick = () => {
+		const name = data.template?.name ?? 'this template';
+		if (!confirm(`Write this bot's settings into template 「${name}」? Other bots of this template will see the change the next time they restart.`)) return;
+		overwriteBtn.disabled = true;
+		void api<{ templateName?: string }>(`/api/bots/${id}/template/overwrite`, { method: 'POST' })
+			.then(async (res) => {
+				pushItem({ kind: 'notice', level: 'info', text: `Template updated: ${res.templateName ?? name}` });
+				await refresh();
+				await openBotSettings();
+			})
+			.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)))
+			.finally(() => {
+				overwriteBtn.disabled = false;
 			});
 	};
 	saveBtn.onclick = () => {
@@ -2701,7 +2787,7 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 			}
 		})();
 	};
-	footer.append(resetBtn, closeBtn, saveBtn);
+	footer.append(syncBtn, overwriteBtn, closeBtn, saveBtn);
 	body.appendChild(footer);
 }
 
