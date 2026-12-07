@@ -6,7 +6,7 @@ import os from 'node:os';
 import type { WebSocket } from 'ws';
 import { getBotStore } from './store.js';
 import { ensureSeedTemplates } from './seed-templates.js';
-import { materialize } from './materialize.js';
+import { materialize, THINKING_LEVELS } from './materialize.js';
 import { PiRpc } from './rpc.js';
 import { TelemetryTracker, type Usage } from './telemetry.js';
 import { buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
@@ -24,8 +24,6 @@ const MAX_DEPTH = 4;
 /** First paint of a chat: the newest few events, older pages load on demand. */
 const INITIAL_PAGE = 20;
 const MAX_CONCURRENT_PER_PROJECT = 8;
-/** Pi's reasoning budget levels, cheapest first. */
-export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 /** Ceiling for one replay read, so paging back cannot pull in an unbounded log. */
 const MAX_REPLAY_READ = 400_000;
 
@@ -1202,4 +1200,4 @@ export function shutdownBots(): void {
 	manager?.shutdown();
 }
 
-export { MAX_DEPTH, MAX_CONCURRENT_PER_PROJECT, READONLY_TOOLS, ORCHESTRATION_TOOLS };
+export { MAX_DEPTH, MAX_CONCURRENT_PER_PROJECT, READONLY_TOOLS, ORCHESTRATION_TOOLS, THINKING_LEVELS };
