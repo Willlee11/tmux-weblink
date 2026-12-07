@@ -1626,6 +1626,41 @@ function snapshotChanged(before: Snapshot, after: Snapshot): boolean {
 	);
 }
 
+/**
+ * Some models write their reasoning as literal `<think>…</think>` (or `<thinking>`)
+ * inside the text block instead of using a thinking block, which left the tags and
+ * the reasoning visible as answer text. Pull those out at render time - the text
+ * keeps changing while it streams, so this cannot be done when the event arrives.
+ *
+ * Handles: several blocks (joined with a blank line), attributes on the tag
+ * (`<think duration="3s">`), any casing, and the unclosed form a stream passes
+ * through - everything after a bare opener counts as thinking.
+ */
+function extractInlineThinking(text: string): { text: string; thinking: string } {
+	if (!/<think/i.test(text)) return { text, thinking: '' };
+	const blocks: string[] = [];
+	const stripped = text.replace(
+		/<(think|thinking)(?:\s[^>]*)?>([\s\S]*?)(?:<\/\1\s*>|$)/gi,
+		(_match: string, _tag: string, inner: string) => {
+			blocks.push(inner);
+			return '';
+		},
+	);
+	if (blocks.length === 0) return { text, thinking: '' };
+	const thinking = blocks
+		.map((block) => block.trim())
+		.filter(Boolean)
+		.join('\n\n');
+	return { text: stripped.trim(), thinking };
+}
+
+/** Reasoning from a thinking block comes first, inline reasoning is appended. */
+function mergeThinking(existing: string, inline: string): string {
+	if (!inline) return existing;
+	if (!existing) return inline;
+	return `${existing}\n\n${inline}`;
+}
+
 function renderItem(item: Item): HTMLElement {
 	if (item.kind === 'user') {
 		const bubble = el('div', `bv-msg bv-user${item.pending ? ' bv-pending' : ''}`);
@@ -1650,15 +1685,18 @@ function renderItem(item: Item): HTMLElement {
 		return bubble;
 	}
 	if (item.kind === 'assistant') {
+		const inline = extractInlineThinking(item.text);
+		const thinking = mergeThinking(item.thinking, inline.thinking);
 		const wrap = el('div', 'bv-msg bv-assistant');
-		if (item.thinking) {
+		if (thinking) {
 			const details = el('details', 'bv-thinking');
 			details.appendChild(el('summary', undefined, 'thinking'));
-			details.appendChild(el('div', undefined, item.thinking));
+			details.appendChild(el('div', undefined, thinking));
 			wrap.appendChild(details);
 		}
 		const body = el('div', 'bv-text');
-		body.appendChild(renderMarkdown(item.text));
+		// Only the answer goes through markdown: the reasoning is already extracted.
+		body.appendChild(renderMarkdown(inline.text));
 		wrap.appendChild(body);
 		return wrap;
 	}
@@ -1670,22 +1708,24 @@ function renderItem(item: Item): HTMLElement {
 /** Patch a streaming assistant message in place: re-parsing its markdown is the
  *  only work a new delta should cost, and the open/closed thinking block stays. */
 function patchAssistant(node: HTMLElement, item: Extract<Item, { kind: 'assistant' }>): void {
+	const inline = extractInlineThinking(item.text);
+	const thinking = mergeThinking(item.thinking, inline.thinking);
 	const details = node.querySelector('details.bv-thinking');
-	if (item.thinking) {
+	if (thinking) {
 		if (details) {
 			const body = details.querySelector('div');
-			if (body && body.textContent !== item.thinking) body.textContent = item.thinking;
+			if (body && body.textContent !== thinking) body.textContent = thinking;
 		} else {
 			const fresh = el('details', 'bv-thinking');
 			fresh.appendChild(el('summary', undefined, 'thinking'));
-			fresh.appendChild(el('div', undefined, item.thinking));
+			fresh.appendChild(el('div', undefined, thinking));
 			node.prepend(fresh);
 		}
 	} else if (details) {
 		details.remove();
 	}
 	const text = node.querySelector('.bv-text');
-	if (text) text.replaceChildren(renderMarkdown(item.text));
+	if (text) text.replaceChildren(renderMarkdown(inline.text));
 }
 
 /**
