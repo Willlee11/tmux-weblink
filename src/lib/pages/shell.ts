@@ -1028,7 +1028,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-msg { max-width: min(860px, 100%); font-size: 13px; line-height: 1.55; }
   /* A message the hub has not echoed yet. */
   .bv-user.bv-pending { opacity: 0.75; }
-  .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; }
+  .bv-user { align-self: flex-end; background: color-mix(in srgb, var(--panel-accent) 16%, transparent); border: 1px solid color-mix(in srgb, var(--panel-accent) 30%, transparent); padding: 8px 12px; border-radius: 10px; word-break: break-word; overflow-wrap: anywhere; }
   .bv-assistant { align-self: flex-start; }
   /* Images attached to a user message (served from the hub, never inlined). */
   .bv-user-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -1042,36 +1042,45 @@ export function renderShell(cfg: ShellConfig): string {
     padding-left: 8px; margin-top: 4px;
   }
 
-  /* ── Rendered markdown in a message ── */
+  /* ── Rendered markdown in a message ──
+     Markdown can arrive in either bubble: the assistant's .bv-text and the user's
+     .bv-user. Every rule below therefore covers both - a user message with a list
+     used to hang its bullets outside the bubble and its table had no borders. */
   .bv-text > :first-child, .bv-user > :first-child { margin-top: 0; }
   .bv-text > :last-child, .bv-user > :last-child { margin-bottom: 0; }
   .bv-text p, .bv-user p { margin: 0 0 8px; }
-  .bv-text h1, .bv-text h2, .bv-text h3, .bv-text h4, .bv-text h5, .bv-text h6 {
+  .bv-text h1, .bv-text h2, .bv-text h3, .bv-text h4, .bv-text h5, .bv-text h6,
+  .bv-user h1, .bv-user h2, .bv-user h3, .bv-user h4, .bv-user h5, .bv-user h6 {
     margin: 14px 0 6px; line-height: 1.3; font-weight: 600;
   }
-  .bv-text h1 { font-size: 17px; }
-  .bv-text h2 { font-size: 15.5px; }
-  .bv-text h3 { font-size: 14px; }
-  .bv-text h4, .bv-text h5, .bv-text h6 { font-size: 13px; color: var(--panel-muted); }
-  .bv-text ul, .bv-text ol { margin: 0 0 8px; padding-left: 20px; }
-  .bv-text li { margin: 2px 0; }
-  .bv-text li > ul, .bv-text li > ol { margin: 2px 0; }
-  .bv-text li > input[type="checkbox"] { margin: 0 5px 0 -16px; vertical-align: middle; }
+  .bv-text h1, .bv-user h1 { font-size: 17px; }
+  .bv-text h2, .bv-user h2 { font-size: 15.5px; }
+  .bv-text h3, .bv-user h3 { font-size: 14px; }
+  .bv-text h4, .bv-text h5, .bv-text h6,
+  .bv-user h4, .bv-user h5, .bv-user h6 { font-size: 13px; color: var(--panel-muted); }
+  /* The 20px indent lives inside the bubble's own 12px padding, so bullets line up
+     with the text instead of escaping to its left. */
+  .bv-text ul, .bv-text ol, .bv-user ul, .bv-user ol { margin: 0 0 8px; padding-left: 20px; }
+  .bv-text li, .bv-user li { margin: 2px 0; }
+  .bv-text li > ul, .bv-text li > ol, .bv-user li > ul, .bv-user li > ol { margin: 2px 0; }
+  /* Task-list boxes hang into the list padding by design; clamped so they stay in. */
+  .bv-text li > input[type="checkbox"], .bv-user li > input[type="checkbox"] { margin: 0 5px 0 -16px; vertical-align: middle; }
   .bv-text a, .bv-user a { color: var(--panel-accent); text-decoration: underline; text-underline-offset: 2px; }
   .bv-text code, .bv-user code {
     font-family: var(--font-mono); font-size: 11.5px;
     background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 55%);
     border: 1px solid var(--panel-border); border-radius: 4px; padding: 0 4px;
   }
-  .bv-text blockquote {
+  .bv-text blockquote, .bv-user blockquote {
     margin: 0 0 8px; padding: 1px 10px;
     border-left: 2px solid var(--panel-border); color: var(--panel-muted);
   }
-  .bv-text hr { border: none; border-top: 1px solid var(--panel-border); margin: 12px 0; }
+  .bv-text hr, .bv-user hr { border: none; border-top: 1px solid var(--panel-border); margin: 12px 0; }
+  /* Parent-independent wrappers: they work in either bubble. */
   .bv-table { max-width: 100%; overflow-x: auto; margin: 0 0 8px; }
-  .bv-text table { border-collapse: collapse; font-size: 12px; }
-  .bv-text th, .bv-text td { border: 1px solid var(--panel-border); padding: 4px 8px; vertical-align: top; }
-  .bv-text th { background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 55%); font-weight: 600; }
+  .bv-text table, .bv-user table { border-collapse: collapse; font-size: 12px; }
+  .bv-text th, .bv-text td, .bv-user th, .bv-user td { border: 1px solid var(--panel-border); padding: 4px 8px; vertical-align: top; }
+  .bv-text th, .bv-user th { background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 55%); font-weight: 600; }
   .bv-code {
     margin: 0 0 8px; border: 1px solid var(--panel-border); border-radius: 8px;
     background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 45%); overflow: hidden;
@@ -1457,7 +1466,7 @@ export function renderShell(cfg: ShellConfig): string {
     .bv-msg { max-width: 100%; font-size: 14px; }
     .bv-text code, .bv-user code { font-size: 12.5px; }
     .bv-code code { font-size: 12px; }
-    .bv-text table { font-size: 13px; }
+    .bv-text table, .bv-user table { font-size: 13px; }
     .bv-tool { font-size: 12px; }
     .bv-pre { font-size: 11.5px; }
     .bv-tool > summary { min-height: 44px; padding: 6px 10px; }
