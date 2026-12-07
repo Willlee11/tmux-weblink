@@ -531,6 +531,9 @@ function escHtml(s: string): string {
 		for (const el of sidebarContent.querySelectorAll('.session-item')) {
 			el.classList.toggle('active', el.getAttribute('data-session') === name && (el.getAttribute('data-agent') || null) === currentAgentId);
 		}
+		// Bot rows have no data-session, so the loop above already drops them; clear
+		// them explicitly too, since a deferred closeBot()/repaint may add one back.
+		for (const row of sidebarContent.querySelectorAll('.session-item.bot-item.active')) row.classList.remove('active');
 
 		try {
 			currentTerminal = await initTerminal(terminalContainer, name, {

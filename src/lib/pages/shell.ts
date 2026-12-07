@@ -310,10 +310,14 @@ export function renderShell(cfg: ShellConfig): string {
   /* One visual channel per meaning: the row background says "this is the session
      you are looking at", the bar and the glyph say what the bot is doing. Without
      this the status tint outranked .session-item.active and the open row was
-     impossible to pick out. */
+     impossible to pick out. A hairline ring makes the open row unmistakable without
+     touching the status bar on the left. */
   .session-item.bot-item.active {
-    background: color-mix(in srgb, var(--panel-accent) 12%, transparent);
+    background: color-mix(in srgb, var(--panel-accent) 18%, transparent);
     color: var(--panel-accent); font-weight: 500;
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--panel-accent) 35%, transparent),
+      inset 3px 0 0 color-mix(in srgb, var(--bot-status, var(--panel-accent)) 80%, transparent);
   }
   /* Waiting on you: breathe, so a running conversation is noticed without a badge. */
   @media (prefers-reduced-motion: no-preference) {

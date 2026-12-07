@@ -292,6 +292,18 @@ if (sidebarEl) {
 // The brand handler in the shell page calls this synchronously, before paint.
 (window as any).__syncBotsViewport = syncBotsViewport;
 
+/**
+ * Highlight exactly one sidebar bot row (or none) by touching the DOM directly.
+ * The declarative rule in shell-client (last-view + view visibility) still owns the
+ * state after a repaint; this only makes the click feel instant and keeps a stale
+ * highlight from surviving a rebuild that happens later.
+ */
+function markActiveBotRow(id: string | null): void {
+	for (const row of document.querySelectorAll('.session-item.bot-item')) {
+		row.classList.toggle('active', id !== null && row.getAttribute('data-bot-id') === id);
+	}
+}
+
 // ── state publishing ───────────────────────────────────────────────────────
 function renderSidebar(): void {
 	// Bot rows live inside the session folder groups; here we only publish state
@@ -1255,6 +1267,8 @@ function closeBot(): void {
 	const closing = activeBot();
 	if (closing) (window as any).__lastBotPath = closing.projectPath;
 	toggleModelMenu(false);
+	// Leaving the chat clears the highlight immediately, before any repaint.
+	markActiveBotRow(null);
 	if (state.activeId) {
 		state.eventsAll.delete(state.activeId);
 		state.eventsDone.delete(state.activeId);
@@ -1294,6 +1308,9 @@ async function openBot(id: string): Promise<void> {
 	// Opening a bot counts as reading it: the sidebar colour goes back to grey.
 	markBotSeen(id, activeBot()?.updatedAt);
 	(window as any).__refreshSidebar?.();
+	// Paint the highlight right here as well: the sidebar is rebuilt on a timer and
+	// by other paths, and waiting for that left the previous bot lit.
+	markActiveBotRow(id);
 	renderedItems = [];
 	state.eventsAll.delete(id);
 	state.eventsDone.delete(id);
