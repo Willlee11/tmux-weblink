@@ -1719,6 +1719,43 @@ function ensureToolTimer(): void {
 	}
 }
 
+/** What the reader had expanded, so a rebuild does not fold it away. */
+type OpenDetails = { tools: Set<string>; thinking: Set<number> };
+
+function collectOpenDetails(box: HTMLElement): OpenDetails {
+	const tools = new Set<string>();
+	for (const card of box.querySelectorAll<HTMLDetailsElement>('details.bv-tool[open]')) {
+		if (card.dataset.callId) tools.add(card.dataset.callId);
+	}
+	const thinking = new Set<number>();
+	box.querySelectorAll('.bv-msg.bv-assistant').forEach((message, index) => {
+		const details = message.querySelector<HTMLDetailsElement>('details.bv-thinking');
+		if (details?.open) thinking.add(index);
+	});
+	return { tools, thinking };
+}
+
+/**
+ * Re-open the blocks the reader had opened. Only ever opens: a block the reader
+ * folded stays folded, and the auto-managed live thinking block is left to
+ * syncThinkingOpen(), which owns its dataset.auto lifecycle.
+ */
+function restoreOpenDetails(box: HTMLElement, open: OpenDetails): void {
+	if (open.tools.size) {
+		for (const card of box.querySelectorAll<HTMLDetailsElement>('details.bv-tool')) {
+			const id = card.dataset.callId;
+			if (id && open.tools.has(id)) card.open = true;
+		}
+	}
+	if (open.thinking.size) {
+		box.querySelectorAll('.bv-msg.bv-assistant').forEach((message, index) => {
+			if (!open.thinking.has(index)) return;
+			const details = message.querySelector<HTMLDetailsElement>('details.bv-thinking');
+			if (details && details.dataset.auto !== '1') details.open = true;
+		});
+	}
+}
+
 function renderTranscript(): void {
 	const box = document.getElementById('bots-messages');
 	if (!box || !state.activeId) return;
@@ -1733,10 +1770,13 @@ function renderTranscript(): void {
 		ensureToolTimer();
 		return;
 	}
-	// A snapshot event, or a different bot, cannot be patched in place.
+	const open = collectOpenDetails(box);
+	// Structural only when the rendered list is no longer a prefix of the items: a
+	// shorter list, or a different item at one of the rendered indexes. Appending is
+	// NOT structural - it is patched in the branch below, so a busy bot no longer
+	// rebuilds the whole transcript (and folds every expanded tool/thinking block).
 	const structural =
-		items.length !== renderedItems.length ||
-		items.some((item, index) => renderedItems[index]?.item !== item);
+		items.length < renderedItems.length || renderedItems.some((entry, index) => items[index] !== entry.item);
 	if (structural) {
 		box.textContent = '';
 		renderedItems = items.map((item) => {
@@ -1744,6 +1784,7 @@ function renderTranscript(): void {
 			box.appendChild(node);
 			return { item, snapshot: snapshotOf(item), node };
 		});
+		restoreOpenDetails(box, open);
 	} else {
 		for (let index = renderedItems.length; index < items.length; index++) {
 			const item = items[index];
@@ -1759,9 +1800,13 @@ function renderTranscript(): void {
 			if (item.kind === 'assistant') {
 				patchAssistant(entry.node, item);
 			} else {
+				// A tool card that moves from `start` to `end` is re-rendered, and the
+				// fresh node would otherwise re-apply its default expanded state.
+				const wasOpen = entry.node instanceof HTMLDetailsElement ? entry.node.open : undefined;
 				const node = renderItem(item);
 				entry.node.replaceWith(node);
 				entry.node = node;
+				if (wasOpen !== undefined && node instanceof HTMLDetailsElement) node.open = wasOpen;
 			}
 			entry.snapshot = snapshot;
 		}
@@ -1831,6 +1876,9 @@ function renderTool(item: ToolItem): HTMLElement {
 	// bot shows the elapsed time frozen instead of counting up forever.
 	const ticking = running && botIsLive();
 	const card = el('details', 'bv-tool');
+	// Stable key: a re-render (or a phase update) must find the same card again and
+	// keep whatever the reader had expanded.
+	card.dataset.callId = item.callId;
 	card.open = running || Boolean(item.isError);
 	const summary = el('summary');
 	if (ticking) {
