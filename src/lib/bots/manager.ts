@@ -226,6 +226,18 @@ export class BotManager {
 				changed = true;
 			}
 			if (changed) this.store.saveInstance(inst);
+			if (!interrupted && inst.pendingMessage && inst.status !== 'queued') {
+				// Terminal, yet holding a message that never reached pi: bring it back so
+				// the ready timer can deliver it.
+				this.emit(inst.id, {
+					type: 'notice',
+					level: 'info',
+					text: 'Delivering a message that arrived before the restart.',
+					at: new Date().toISOString(),
+				});
+				this.resume(inst.id);
+				continue;
+			}
 			if (interrupted) {
 				// Silence is the worst part of a restart: say what happened and that
 				// the bot is being brought back up automatically.
@@ -443,6 +455,12 @@ export class BotManager {
 			const live = this.runtimes.get(inst.id);
 			if (!live) return;
 			if (typeof live.isAlive === 'function' && !live.isAlive()) return;
+			// A message that was accepted but never handed to pi before the restart.
+			const pending = current.pendingMessage;
+			if (pending) {
+				void this.deliverPending(inst.id, pending);
+				return;
+			}
 			const brief = current.brief;
 			if (brief) {
 				const at = new Date().toISOString();
@@ -838,9 +856,54 @@ export class BotManager {
 		if (typeof task === 'string' && task.trim()) this.setTask(id, task.trim());
 		await this.ensureRuntime(id);
 		const at = new Date().toISOString();
+		// Persist before announcing: if the hub is restarted between the event and the
+		// hand-off, the next start replays the message instead of losing the task.
+		inst.pendingMessage = {
+			text,
+			...(mode ? { mode } : {}),
+			...(typeof task === 'string' && task.trim() ? { task: task.trim() } : {}),
+			at,
+		};
+		this.store.saveInstance(inst);
 		const stored = (images ?? []).map((image) => this.storeImage(id, image)).filter((image): image is { src: string; mimeType: string } => image !== null);
 		this.emit(id, { type: 'user', text, at, ...(stored.length ? { images: stored } : {}) });
-		await this.deliver(id, text, mode, images);
+		try {
+			await this.deliver(id, text, mode, images);
+			this.clearPendingMessage(id);
+		} catch (error) {
+			// The caller was told it failed and can retry; keeping it around would make
+			// the next start deliver a message the user believes was rejected.
+			this.clearPendingMessage(id);
+			throw error;
+		}
+	}
+
+	/** Forget the message that was waiting to be handed to pi. */
+	private clearPendingMessage(id: string): void {
+		const inst = this.store.getInstance(id);
+		if (!inst || !inst.pendingMessage) return;
+		delete inst.pendingMessage;
+		this.store.saveInstance(inst);
+	}
+
+	/**
+	 * Hand a message that survived a restart to the fresh process. No user event: the
+	 * previous process already emitted one, and replaying it would duplicate the bubble.
+	 */
+	private async deliverPending(id: string, pending: NonNullable<BotInstance['pendingMessage']>): Promise<void> {
+		try {
+			if (pending.task) this.setTask(id, pending.task);
+			await this.deliver(id, pending.text, pending.mode);
+			this.clearPendingMessage(id);
+		} catch (error) {
+			// Unlike input(), keep it here: another start may get through.
+			this.emit(id, {
+				type: 'notice',
+				level: 'warn',
+				text: `Failed to replay the pending message: ${error instanceof Error ? error.message : String(error)}`,
+				at: new Date().toISOString(),
+			});
+		}
 	}
 
 	/** Revive a bot whose process exited (Pi exits after a turn settles). */

@@ -93,6 +93,11 @@ export type BotInstance = {
 		packages?: string[];
 		tools?: { allow?: string[]; deny?: string[] };
 	};
+	/**
+	 * A message that was accepted but not handed to pi yet, replayed after a restart
+	 * so an upgrade cannot swallow a task. Images are deliberately not persisted.
+	 */
+	pendingMessage?: { text: string; mode?: 'steer' | 'follow_up'; task?: string; at: string };
 };
 
 export type ApprovalKind = 'tool' | 'question';
