@@ -1,6 +1,6 @@
 {
   "name": "tmux-weblink",
-  "version": "3.3.18",
+  "version": "3.3.19",
   "description": "Access your tmux sessions from the browser. A continuation of tmux-web and persalink.",
   "type": "module",
   "bin": {
