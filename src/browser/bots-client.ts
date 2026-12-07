@@ -421,6 +421,47 @@ function activeModel(): { provider: string; id: string } | null {
 }
 
 /** Context window for the bot's model, as the catalog spells it (e.g. "1M"). */
+/** "384K" / "1M" / "200000" -> tokens; anything unparseable yields 0. */
+function parseWindowTokens(label: string): number {
+	const match = /^\s*([\d.]+)\s*([kKmM]?)\s*$/.exec(label || '');
+	if (!match) return 0;
+	const value = Number.parseFloat(match[1]);
+	if (!Number.isFinite(value) || value <= 0) return 0;
+	const unit = match[2].toLowerCase();
+	return Math.round(unit === 'm' ? value * 1_000_000 : unit === 'k' ? value * 1_000 : value);
+}
+
+/** Clicking the context figure compacts the conversation on demand. */
+let compacting = false;
+
+async function compactContext(): Promise<void> {
+	const id = state.activeId;
+	if (!id || compacting) return;
+	compacting = true;
+	const ctx = document.querySelector('.bv-tele-ctx') as HTMLElement | null;
+	const previous = ctx?.textContent ?? '';
+	if (ctx) ctx.textContent = 'compacting…';
+	try {
+		const res = await api<{ ok?: boolean; data?: { estimatedTokensAfter?: number; tokensBefore?: number } }>(
+			`/api/bots/${id}/compact`,
+			{ method: 'POST' },
+		);
+		const after = res.data?.estimatedTokensAfter;
+		pushItem({
+			kind: 'notice',
+			level: 'info',
+			text: after !== undefined ? `Context compacted (≈${formatTokens(after)} tokens left)` : 'Context compacted',
+		});
+		await refresh();
+	} catch (error) {
+		if (ctx) ctx.textContent = previous;
+		setComposerError(error instanceof Error ? error.message : String(error));
+	} finally {
+		compacting = false;
+		renderTelemetry();
+	}
+}
+
 function contextWindowLabel(): string {
 	const model = activeModel();
 	if (!model) return '';
@@ -563,10 +604,20 @@ function renderTelemetry(): void {
 		hasContent = true;
 		// Just the numbers: "705k / 1M" reads as context usage next to the rate.
 		ctx.textContent = `${formatTokens(used)}${windowLabel ? ` / ${windowLabel}` : ''}`;
-		ctx.title = `Context: ${used.toLocaleString()} tokens${windowLabel ? ` of ${windowLabel}` : ''}`;
+		const window = parseWindowTokens(windowLabel);
+		const ratio = window > 0 ? used / window : 0;
+		// A nearly full window is what turns into a silent hang; colour it, but never
+		// block sending.
+		ctx.classList.toggle('danger', ratio >= 0.95);
+		ctx.classList.toggle('warn', ratio >= 0.85 && ratio < 0.95);
+		ctx.title =
+			ratio >= 0.85
+				? `Context ${formatTokens(used)} of ${windowLabel} — consider compacting or starting a new bot (click to compact)`
+				: `Context: ${used.toLocaleString()} tokens${windowLabel ? ` of ${windowLabel}` : ''} (click to compact)`;
 		ctx.setAttribute('aria-label', ctx.title);
 		ctx.hidden = false;
 	} else {
+		ctx.classList.remove('warn', 'danger');
 		ctx.hidden = true;
 	}
 	// The badge doubles as the picker, so it needs a model to show.
@@ -1013,7 +1064,15 @@ function buildView(): void {
 	modelMenu.hidden = true;
 	const telemetryTps = el('span', 'bv-tele-tps');
 	const telemetryMeta = el('span', 'bv-tele-meta');
-	const telemetryCtx = el('span', 'bv-tele-ctx');
+	const telemetryCtx = el('span', 'bv-tele-ctx bv-tele-ctx-action');
+	telemetryCtx.setAttribute('role', 'button');
+	telemetryCtx.tabIndex = 0;
+	telemetryCtx.onclick = () => void compactContext();
+	telemetryCtx.onkeydown = (event) => {
+		if (event.key !== 'Enter' && event.key !== ' ') return;
+		event.preventDefault();
+		void compactContext();
+	};
 	telemetryBar.append(telemetryModel, telemetryTps, telemetryMeta, telemetryCtx);
 	// The field is the whole row: tapping the padding next to it focuses the
 	// textarea too, instead of doing nothing.

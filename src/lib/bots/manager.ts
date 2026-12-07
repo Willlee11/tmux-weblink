@@ -24,6 +24,10 @@ const MAX_DEPTH = 4;
 /** First paint of a chat: the newest few events, older pages load on demand. */
 const INITIAL_PAGE = 20;
 const MAX_CONCURRENT_PER_PROJECT = 8;
+/** Watchdog thresholds for a run that produces nothing (silent hang). */
+const STALL_WATCH_INTERVAL_MS = 20_000;
+const STALL_WARN_MS = 120_000;
+const STALL_FAIL_MS = 300_000;
 /** Ceiling for one replay read, so paging back cannot pull in an unbounded log. */
 const MAX_REPLAY_READ = 400_000;
 
@@ -206,6 +210,12 @@ export class BotManager {
 	private activeModel = new Map<string, { provider: string; id: string }>();
 	/** Text of the message currently streaming, so a late client can catch up. */
 	private partialText = new Map<string, string>();
+	/** Last time anything at all arrived from this bot's process. */
+	private lastActivity = new Map<string, number>();
+	/** Tool calls are in flight: a long command is not a hang. */
+	private runningTools = new Map<string, Set<string>>();
+	/** Bots already warned during the current silent period. */
+	private stallWarned = new Set<string>();
 	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
@@ -250,6 +260,53 @@ export class BotManager {
 					at,
 				});
 				this.resume(inst.id);
+			}
+		}
+		this.startStallWatch();
+	}
+
+	/**
+	 * A run that produces no events for minutes is stuck (context over the window, a
+	 * model that never answers) and looks exactly like a busy bot. Watch for silence,
+	 * warn once, then abort and mark it failed so it is visibly stuck instead of
+	 * hanging forever.
+	 */
+	private startStallWatch(): void {
+		const timer = setInterval(() => this.checkStalls(), STALL_WATCH_INTERVAL_MS);
+		timer.unref?.();
+	}
+
+	private checkStalls(): void {
+		const now = Date.now();
+		for (const inst of this.store.listInstances()) {
+			if (inst.status !== 'running') {
+				this.stallWarned.delete(inst.id);
+				continue;
+			}
+			// A tool that is still running is allowed to be slow.
+			if ((this.runningTools.get(inst.id)?.size ?? 0) > 0) continue;
+			const last = this.lastActivity.get(inst.id) ?? Date.parse(inst.updatedAt) ?? now;
+			const idleMs = now - last;
+			if (idleMs >= STALL_FAIL_MS) {
+				this.stallWarned.delete(inst.id);
+				void this.abort(inst.id).catch(() => undefined);
+				this.setStatus(inst.id, 'failed', 'stalled: no output for 5 minutes');
+				this.emit(inst.id, {
+					type: 'notice',
+					level: 'error',
+					text: 'The run stalled: no output for 5 minutes. Start a new bot or compact the context (click the context figure in the composer).',
+					at: new Date().toISOString(),
+				});
+				continue;
+			}
+			if (idleMs >= STALL_WARN_MS && !this.stallWarned.has(inst.id)) {
+				this.stallWarned.add(inst.id);
+				this.emit(inst.id, {
+					type: 'notice',
+					level: 'warn',
+					text: 'No output for 2 minutes — the request may be stuck (context too large, or the model is not responding).',
+					at: new Date().toISOString(),
+				});
 			}
 		}
 	}
@@ -492,6 +549,9 @@ export class BotManager {
 	private handleEvent(botId: string, raw: Record<string, unknown>): void {
 		const type = String(raw.type || '');
 		const at = new Date().toISOString();
+		// Any event counts as life, and ends the current silent period.
+		this.lastActivity.set(botId, Date.now());
+		this.stallWarned.delete(botId);
 		switch (type) {
 			case 'agent_start':
 				this.streaming.add(botId);
@@ -588,7 +648,10 @@ export class BotManager {
 				});
 				break;
 			}
-			case 'tool_execution_start':
+			case 'tool_execution_start': {
+				const running = this.runningTools.get(botId) ?? new Set<string>();
+				running.add(String(raw.toolCallId || ''));
+				this.runningTools.set(botId, running);
 				this.emit(botId, {
 					type: 'tool',
 					phase: 'start',
@@ -598,6 +661,7 @@ export class BotManager {
 					at,
 				});
 				break;
+			}
 			case 'tool_execution_update':
 				this.emit(botId, {
 					type: 'tool',
@@ -608,7 +672,12 @@ export class BotManager {
 					at,
 				});
 				break;
-			case 'tool_execution_end':
+			case 'tool_execution_end': {
+				const running = this.runningTools.get(botId);
+				if (running) {
+					running.delete(String(raw.toolCallId || ''));
+					if (running.size === 0) this.runningTools.delete(botId);
+				}
 				this.emit(botId, {
 					type: 'tool',
 					phase: 'end',
@@ -620,6 +689,7 @@ export class BotManager {
 					at,
 				});
 				break;
+			}
 			case 'queue_update':
 				this.queues.set(botId, { steering: queueTexts(raw.steering), followUp: queueTexts(raw.followUp) });
 				this.emit(botId, {
@@ -628,6 +698,86 @@ export class BotManager {
 					at,
 				});
 				break;
+			case 'compaction_start': {
+				const reason = String(raw.reason || 'threshold');
+				this.emit(botId, {
+					type: 'notice',
+					level: 'info',
+					text: `Compacting the context (reason: ${reason})…`,
+					at,
+				});
+				break;
+			}
+			case 'compaction_end': {
+				const result = raw.result as Record<string, unknown> | undefined;
+				const before = typeof result?.tokensBefore === 'number' ? result.tokensBefore : undefined;
+				const after = typeof result?.estimatedTokensAfter === 'number' ? result.estimatedTokensAfter : undefined;
+				if (result) {
+					const size = before !== undefined && after !== undefined ? `: ${before} → ${after} tokens` : '';
+					const retry = raw.willRetry === true ? ' (retrying now)' : '';
+					this.emit(botId, { type: 'notice', level: 'info', text: `Context compacted${size}${retry}`, at });
+				} else if (raw.aborted === true) {
+					this.emit(botId, { type: 'notice', level: 'warn', text: 'Context compaction was aborted', at });
+				} else {
+					const reason = typeof raw.errorMessage === 'string' && raw.errorMessage ? raw.errorMessage : 'unknown error';
+					const retry = raw.willRetry === true ? ' (retrying now)' : '';
+					this.emit(botId, { type: 'notice', level: 'error', text: `Context compaction failed: ${reason}${retry}`, at });
+				}
+				break;
+			}
+			case 'summarization_retry_scheduled': {
+				const delay = typeof raw.delayMs === 'number' ? raw.delayMs : 0;
+				const attempt = typeof raw.attempt === 'number' ? raw.attempt : 0;
+				const maxAttempts = typeof raw.maxAttempts === 'number' ? raw.maxAttempts : 0;
+				const reason = typeof raw.errorMessage === 'string' && raw.errorMessage ? `: ${raw.errorMessage}` : '';
+				this.emit(botId, {
+					type: 'notice',
+					level: 'warn',
+					text: `Summary retry in ${delay}ms (attempt ${attempt}/${maxAttempts})${reason}`,
+					at,
+				});
+				break;
+			}
+			case 'summarization_retry_finished':
+				this.emit(botId, { type: 'notice', level: 'info', text: 'Summary retry finished', at });
+				break;
+			// Assistant-turn retries (named auto_retry_* in Pi's JSON stream); the
+			// generic names are accepted too, so an older/newer Pi still reports.
+			case 'auto_retry_start':
+			case 'retry_scheduled': {
+				const delay = typeof raw.delayMs === 'number' ? raw.delayMs : 0;
+				const attempt = typeof raw.attempt === 'number' ? raw.attempt : 0;
+				const maxAttempts = typeof raw.maxAttempts === 'number' ? raw.maxAttempts : 0;
+				const reason = typeof raw.errorMessage === 'string' && raw.errorMessage ? `: ${raw.errorMessage}` : '';
+				this.emit(botId, {
+					type: 'notice',
+					level: 'warn',
+					text: `Retrying in ${delay}ms (attempt ${attempt}/${maxAttempts})${reason}`,
+					at,
+				});
+				break;
+			}
+			case 'auto_retry_end':
+			case 'retry_finished':
+				if (raw.success === false) {
+					const reason = typeof raw.finalError === 'string' && raw.finalError ? `: ${raw.finalError}` : '';
+					this.emit(botId, { type: 'notice', level: 'error', text: `Retries gave up${reason}`, at });
+				} else {
+					this.emit(botId, { type: 'notice', level: 'info', text: 'Retry succeeded', at });
+				}
+				break;
+			case 'error': {
+				// A provider stream that ended with an error: this is the only trace of it,
+				// so it must reach the transcript.
+				const error = raw.error as Record<string, unknown> | undefined;
+				const message =
+					(typeof error?.message === 'string' && error.message) ||
+					(typeof raw.message === 'string' && raw.message) ||
+					(typeof raw.errorMessage === 'string' && raw.errorMessage) ||
+					'unknown error';
+				this.emit(botId, { type: 'notice', level: 'error', text: `Error: ${message}`, at });
+				break;
+			}
 			case 'extension_ui_request':
 				this.handleUiRequest(botId, raw);
 				break;
@@ -1272,6 +1422,16 @@ export class BotManager {
 				]),
 			},
 		};
+	}
+
+	/** Ask Pi to compact the conversation now (the composer's context figure). */
+	async compact(id: string): Promise<Record<string, unknown>> {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const rpc = this.runtimes.get(id);
+		if (!rpc) throw new Error('bot is not running');
+		const response = await rpc.request({ type: 'compact' }, 180_000);
+		return (response.data as Record<string, unknown> | undefined) ?? {};
 	}
 
 	/** Is a Pi process up for this bot right now? */

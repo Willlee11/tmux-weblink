@@ -1265,6 +1265,13 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .bv-tele-ctx { margin-left: auto; color: var(--panel-muted); }
   .bv-tele-ctx[hidden] { display: none; }
+  /* Near the context limit: colour it (never block sending) and hint that it is
+     clickable, because compacting is the way out. */
+  .bv-tele-ctx.warn { color: #e0a23c; font-weight: 600; }
+  .bv-tele-ctx.danger { color: var(--panel-danger, #e5534b); font-weight: 600; }
+  .bv-tele-ctx-action { cursor: pointer; border-radius: 4px; }
+  .bv-tele-ctx-action:hover { text-decoration: underline; color: var(--panel-accent); }
+  .bv-tele-ctx-action:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: 1px; }
   .bots-composer { display: flex; gap: 4px; padding: 6px 8px; align-items: stretch; }
   .bots-composer .btn.primary[aria-busy="true"] { opacity: 0.55; cursor: default; }
   .bots-composer .btn.primary:disabled { filter: none; }

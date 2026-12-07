@@ -386,6 +386,16 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		}
 	});
 
+	// Manual context compaction: the composer's context figure calls this.
+	app.post('/api/bots/:id/compact', userOnly(), async (c) => {
+		try {
+			const data = await manager.compact(c.req.param('id'));
+			return c.json({ ok: true, data });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
 	app.post('/api/bots/:id/thinking', userOnly(), async (c) => {
 		const body = await c.req.json().catch(() => ({})) as { level?: unknown };
 		if (typeof body.level !== 'string' || !body.level.trim()) return c.json({ error: 'level is required' }, 400);
