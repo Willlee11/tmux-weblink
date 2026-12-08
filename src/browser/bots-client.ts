@@ -2344,6 +2344,38 @@ function renderEmptyState(): HTMLElement {
 	return wrap;
 }
 
+/** A stable identity for an event, so the same one is never folded in twice. */
+function eventKey(event: Record<string, unknown>): string {
+	return JSON.stringify(event);
+}
+
+/**
+ * Fold a replay page into the events we already have.
+ *
+ * - nothing cached: the page is the cache
+ * - the page covers everything we hold (or more): take the page
+ * - we hold older pages: keep them, and only append page events that are newer than
+ *   our newest one, skipping anything we have seen (a growing log shifts the paging
+ *   offset, so a page can legitimately overlap what we hold)
+ */
+function mergeReplayEvents(
+	existing: Record<string, unknown>[] | undefined,
+	incoming: Record<string, unknown>[],
+): Record<string, unknown>[] {
+	if (!existing || existing.length === 0) return [...incoming];
+	if (existing.length <= incoming.length) return [...incoming];
+	const seen = new Set(existing.map(eventKey));
+	const lastAt = String(existing[existing.length - 1]?.at ?? '');
+	const merged = [...existing];
+	for (const event of incoming) {
+		if (seen.has(eventKey(event))) continue;
+		const at = String(event.at ?? '');
+		if (lastAt && at && at < lastAt) continue; // older than what we already have
+		merged.push(event);
+	}
+	return merged;
+}
+
 /**
  * Rebuild one bot's transcript from the events cached so far. Silent on purpose:
  * the caller paints once with the viewport already compensated.
@@ -2379,7 +2411,19 @@ function loadEarlierPage(): void {
 				state.eventsDone.set(id, true);
 				return;
 			}
-			state.eventsAll.set(id, [...older, ...(state.eventsAll.get(id) || [])]);
+			const cached = state.eventsAll.get(id) || [];
+			// The log grows while we page (live bot), which shifts the server's offset:
+			// drop anything we already hold rather than showing it a second time.
+			const seen = new Set(cached.map(eventKey));
+			const fresh = older.filter((event) => !seen.has(eventKey(event)));
+			if (fresh.length === 0) {
+				// Nothing new came back: this is the head, not a reason to ask again.
+				state.eventsDone.set(id, true);
+				renderedItems = [];
+				renderTranscript();
+				return;
+			}
+			state.eventsAll.set(id, [...fresh, ...cached]);
 			if (older.length < PAGE) state.eventsDone.set(id, true);
 			// Keep the reader's place: the transcript grows above the viewport.
 			const previousHeight = box.scrollHeight;
@@ -2583,13 +2627,20 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 			renderSidebar();
 		}
 	} else if (type === 'replay') {
-		// The hub sends the newest page as one frame; fold it quietly, then paint once.
+		// The hub sends the newest page as one frame. A replay can arrive long after
+		// the reader paged back (reconnect, deep refresh), so it must not replace the
+		// history we already hold - that reset made "load earlier" fetch the same page
+		// again and again.
 		const list = Array.isArray(event.events) ? (event.events as Record<string, unknown>[]) : [];
-		state.eventsAll.set(botId, list);
-		state.eventsDone.set(botId, list.length < INITIAL_PAGE);
-		state.items.set(botId, []);
-		for (const entry of list) handleEvent(entry, true);
-		renderedItems = [];
+		const existing = state.eventsAll.get(botId);
+		const merged = mergeReplayEvents(existing, list);
+		const wasDone = state.eventsDone.get(botId) === true;
+		state.eventsAll.set(botId, merged);
+		// Reaching the head once stays true: the list is only the newest page.
+		state.eventsDone.set(botId, wasDone || (existing === undefined && list.length < INITIAL_PAGE));
+		// A replay is also how the hub tells us it has fewer events than we cached
+		// (a fresh session): rebuilding from the merge keeps the transcript honest.
+		rebuildTranscript(botId);
 		scheduleRender();
 		renderTelemetry();
 		refreshQueue();
@@ -2859,7 +2910,11 @@ function rememberLiveEvent(event: Record<string, unknown>): void {
 	const list = state.eventsAll.get(id);
 	if (!list) return;
 	const type = String(event.type || '');
-	if (type === 'replay' || type === 'telemetry' || type === 'delta') return;
+	if (type === 'replay' || type === 'delta') return;
+	// Live rate frames (with `live`) are broadcast only and never written to the log;
+	// the telemetry records that carry a turn or a context figure are logged, and the
+	// server counts them when paging. Keeping the logged ones keeps our offset honest.
+	if (type === 'telemetry' && 'live' in event) return;
 	if (type === 'message' && event.partial === true) return;
 	list.push(event);
 }

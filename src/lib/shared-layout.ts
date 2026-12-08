@@ -109,7 +109,7 @@ export function sharedLayoutCSS(extraCSS = ''): string {
   .header-btn, .icon-btn {
     display: flex; align-items: center; justify-content: center; gap: 6px;
     background: none; border: none; color: var(--panel-muted); cursor: pointer;
-    min-width: 44px; min-height: 44px; padding: 8px 12px; border-radius: 10px;
+    min-width: 44px; min-height: 44px; padding: 8px 12px; border-radius: 8px;
     transition: color 0.15s, background 0.15s;
     font-size: var(--text-sm); text-decoration: none;
   }
@@ -122,7 +122,7 @@ export function sharedLayoutCSS(extraCSS = ''): string {
   .theme-switcher-btn {
     display: flex; align-items: center; justify-content: center; gap: 6px;
     background: none; border: none; color: var(--panel-muted); cursor: pointer;
-    min-width: 44px; min-height: 44px; padding: 8px 12px; border-radius: 10px;
+    min-width: 44px; min-height: 44px; padding: 8px 12px; border-radius: 8px;
     transition: color 0.15s, background 0.15s;
     font-size: var(--text-sm); text-decoration: none; font-family: inherit;
   }
@@ -133,7 +133,7 @@ export function sharedLayoutCSS(extraCSS = ''): string {
     position: absolute; top: calc(100% + 6px); right: 0;
     min-width: 180px; max-width: calc(100vw - 24px);
     background: var(--panel-bg); border: 1px solid var(--panel-border);
-    border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.12); padding: 6px;
+    border-radius: 12px; box-shadow: var(--shadow-pop); padding: 6px;
     display: none; z-index: 300;
   }
   .theme-switcher.open .theme-switcher-popover { display: block; }
@@ -196,20 +196,21 @@ export function sharedLayoutCSS(extraCSS = ''): string {
     .modal-backdrop.open { align-items: flex-end; padding: 0; }
     .modal-backdrop.open .modal-panel {
       width: 100%; max-width: 100%; max-height: 90vh; overflow-y: auto;
-      border-radius: 16px 16px 0 0;
+      border-radius: 14px 14px 0 0;
       padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
       border-left: none; border-right: none; border-bottom: none;
     }
   }
   .modal-backdrop {
-    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.3);
+    display: none; position: fixed; inset: 0; background: var(--overlay);
     z-index: 500; align-items: center; justify-content: center;
     padding: 16px;
   }
   .modal-backdrop.open { display: flex; }
   .modal-panel {
     background: var(--panel-bg); border: 1px solid var(--panel-border);
-    border-radius: 20px; padding: 24px; width: 100%; max-width: 440px;
+    border-radius: 14px; padding: 24px; width: 100%; max-width: 440px;
+    box-shadow: var(--shadow-modal);
   }
   .modal-panel h2 { font-size: var(--text-lg); font-weight: 600; margin: 0 0 20px; color: var(--page-fg); }
   .modal-field { margin-bottom: 18px; position: relative; }
@@ -359,20 +360,21 @@ export function newSessionModalCSS(): string {
     .modal-backdrop.open { align-items: flex-end; padding: 0; }
     .modal-backdrop.open .modal-panel {
       width: 100%; max-width: 100%; max-height: 90vh; overflow-y: auto;
-      border-radius: 16px 16px 0 0;
+      border-radius: 14px 14px 0 0;
       padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
       border-left: none; border-right: none; border-bottom: none;
     }
   }
   .modal-backdrop {
-    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.3);
+    display: none; position: fixed; inset: 0; background: var(--overlay);
     z-index: 500; align-items: center; justify-content: center;
     padding: 16px;
   }
   .modal-backdrop.open { display: flex; }
   .modal-panel {
     background: var(--panel-bg); border: 1px solid var(--panel-border);
-    border-radius: 20px; padding: 24px; width: 100%; max-width: 440px;
+    border-radius: 14px; padding: 24px; width: 100%; max-width: 440px;
+    box-shadow: var(--shadow-modal);
   }
   .modal-panel h2 { font-size: var(--text-lg); font-weight: 600; margin: 0 0 20px; color: var(--page-fg); }
   .modal-field { margin-bottom: 18px; position: relative; }
@@ -403,7 +405,7 @@ export function newSessionModalCSS(): string {
   .ns-dir-wrap input { padding-right: 46px; }
   .ns-dir-browse {
     position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-    width: 34px; height: 34px; border: none; border-radius: 9px;
+    width: 34px; height: 34px; border: none; border-radius: 8px;
     background: transparent; color: var(--panel-muted); font-size: 14px; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
@@ -427,7 +429,7 @@ export function newSessionModalCSS(): string {
   .ns-tree-row.current > .ns-tree-label { color: var(--panel-accent); font-weight: 600; }
   .ns-tree-arrow {
     width: 20px; height: 20px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-    color: var(--panel-muted); font-size: 10px; border-radius: 5px;
+    color: var(--panel-muted); font-size: 10px; border-radius: 4px;
   }
   .ns-tree-arrow:hover {
     background: color-mix(in srgb, var(--panel-accent) 14%, transparent); color: var(--panel-accent);
