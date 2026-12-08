@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import * as esbuild from 'esbuild';
 
@@ -31,6 +31,18 @@ for await (const filePath of walkJs(distDir)) {
   }
   await writeFile(filePath, result.code);
   count++;
+}
+
+// The bin entry points must stay executable: rewriting them with esbuild drops the
+// mode to 0644, and a unit that runs them directly (`ExecStart=/usr/bin/tmux-weblink`)
+// then fails with 203/EXEC and restarts forever.
+for (const name of ['index.js', 'agent.js']) {
+  const file = path.join(distDir, name);
+  try {
+    await chmod(file, 0o755);
+  } catch {
+    /* not every build has both entry points */
+  }
 }
 
 console.log(`[minify-dist] minified ${count} files`);

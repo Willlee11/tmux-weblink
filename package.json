@@ -15,7 +15,7 @@
   "scripts": {
     "postinstall": "node scripts/fix-pty-perms.mjs",
     "prepublishOnly": "npm run build",
-    "build": "tsc && npm run check:drawer-scripts && npm run build:client && npm run generate-icons && npm run build:exts && npm run minify:dist",
+    "build": "tsc && npm run check:drawer-scripts && npm run build:client && npm run generate-icons && npm run build:exts && npm run minify:dist && node -e \"const fs=require('node:fs');for(const f of ['dist/index.js','dist/agent.js'])if(fs.existsSync(f))fs.chmodSync(f,0o755)\"",
     "generate-icons": "node scripts/generate-icons.mjs",
     "check:drawer-scripts": "tsx scripts/check-drawer-scripts.ts",
     "build:client": "node scripts/build-client.mjs",
