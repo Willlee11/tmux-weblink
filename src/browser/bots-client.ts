@@ -411,17 +411,17 @@ function parseWindowTokens(label: string): number {
 	return Math.round(unit === 'm' ? value * 1_000_000 : unit === 'k' ? value * 1_000 : value);
 }
 
-/** Clicking the context figure compacts the conversation on demand. */
+/**
+ * Compacting is opt-in and explained: the context figure opens a small popover with
+ * the usage, a plain compaction, and the "compact and block images" variant for
+ * models that reject images.
+ */
 // Per bot: each one has its own runtime, so two compactions can run side by side.
 const compactingBots = new Set<string>();
 
-async function compactContext(): Promise<void> {
-	const id = state.activeId;
-	if (!id || compactingBots.has(id)) return;
+async function compactContext(id: string): Promise<{ ok: boolean; after?: number; error?: string }> {
+	if (compactingBots.has(id)) return { ok: false, error: 'a compaction is already running' };
 	compactingBots.add(id);
-	const ctx = document.querySelector('.bv-tele-ctx') as HTMLElement | null;
-	const previous = ctx?.textContent ?? '';
-	if (ctx) ctx.textContent = 'compacting…';
 	try {
 		const res = await api<{ ok?: boolean; data?: { estimatedTokensAfter?: number; tokensBefore?: number } }>(
 			`/api/bots/${id}/compact`,
@@ -434,13 +434,124 @@ async function compactContext(): Promise<void> {
 			text: after !== undefined ? `Context compacted (≈${formatTokens(after)} tokens left)` : 'Context compacted',
 		});
 		await refresh();
+		return { ok: true, after };
 	} catch (error) {
-		if (ctx) ctx.textContent = previous;
-		setComposerError(error instanceof Error ? error.message : String(error));
+		const message = error instanceof Error ? error.message : String(error);
+		setComposerError(message);
+		return { ok: false, error: message };
 	} finally {
 		compactingBots.delete(id);
 		renderTelemetry();
 	}
+}
+
+function closeCtxPopover(): void {
+	const pop = document.getElementById('bv-ctx-pop');
+	if (pop) pop.hidden = true;
+	document.querySelector('.bv-tele-ctx')?.setAttribute('aria-expanded', 'false');
+}
+
+/** "459k of 1M used (46%)", or just the used figure when the window is unknown. */
+function ctxUsageLine(): string {
+	const used = state.activeId ? state.telemetry.get(state.activeId)?.contextUsed ?? 0 : 0;
+	const windowLabel = contextWindowLabel();
+	const window = parseWindowTokens(windowLabel);
+	if (!window) return `${formatTokens(used)} used`;
+	const percent = Math.round((used / window) * 100);
+	return `${formatTokens(used)} of ${windowLabel} used (${percent}%)`;
+}
+
+function ctxPopoverAction(label: string, description: string, onRun: (button: HTMLButtonElement) => void): HTMLElement {
+	const button = el('button', 'bv-ctx-pop-btn');
+	button.type = 'button';
+	button.append(el('span', 'bv-ctx-pop-label', label), el('span', 'bv-ctx-pop-desc', description));
+	button.onclick = (event) => {
+		event.stopPropagation();
+		onRun(button);
+	};
+	return button;
+}
+
+/** Open the compaction popover under the context figure (building it fresh each time). */
+function openCtxPopover(): void {
+	const pop = document.getElementById('bv-ctx-pop');
+	const id = state.activeId;
+	if (!pop || !id) return;
+	pop.textContent = '';
+	pop.appendChild(el('div', 'bv-ctx-pop-title', 'Context'));
+	pop.appendChild(el('div', 'bv-ctx-pop-usage', ctxUsageLine()));
+	pop.appendChild(el('div', 'bv-menu-sep'));
+
+	const busy = (button: HTMLButtonElement, text: string): void => {
+		button.disabled = true;
+		const label = button.querySelector('.bv-ctx-pop-label');
+		if (label) label.textContent = text;
+	};
+
+	pop.appendChild(
+		ctxPopoverAction('Compact context', 'Summarise older messages to free space.', (button) => {
+			busy(button, 'Compacting…');
+			void compactContext(id).then((result) => {
+				if (result.ok) closeCtxPopover();
+				else {
+					button.disabled = false;
+					const label = button.querySelector('.bv-ctx-pop-label');
+					if (label) label.textContent = 'Compact context';
+				}
+			});
+		}),
+	);
+	pop.appendChild(
+		ctxPopoverAction(
+			'Compact and block images',
+			'For models that reject images, or when old images make every request fail.',
+			(button) => {
+				busy(button, 'Compacting…');
+				void (async () => {
+					try {
+						// Persist the setting first, then compact the running process; the
+						// restart (if the hub says so) is offered afterwards.
+						const saved = await api<{ needsRestart?: boolean }>(`/api/bots/${id}/config`, {
+							method: 'POST',
+							body: JSON.stringify({ blockImages: true }),
+						});
+						const result = await compactContext(id);
+						if (!result.ok) {
+							button.disabled = false;
+							const label = button.querySelector('.bv-ctx-pop-label');
+							if (label) label.textContent = 'Compact and block images';
+							return;
+						}
+						closeCtxPopover();
+						if (saved.needsRestart) await maybeRestartBot(id);
+					} catch (error) {
+						setComposerError(error instanceof Error ? error.message : String(error));
+						button.disabled = false;
+					}
+				})();
+			},
+		),
+	);
+
+	pop.appendChild(el('div', 'bv-menu-sep'));
+	const settings = el('button', 'bv-ctx-pop-link', 'Bot settings…');
+	settings.type = 'button';
+	settings.onclick = (event) => {
+		event.stopPropagation();
+		closeCtxPopover();
+		void openBotSettings();
+	};
+	pop.appendChild(settings);
+
+	pop.hidden = false;
+	document.querySelector('.bv-tele-ctx')?.setAttribute('aria-expanded', 'true');
+}
+
+function toggleCtxPopover(): void {
+	const pop = document.getElementById('bv-ctx-pop');
+	if (!pop) return;
+	if (pop.hidden) openCtxPopover();
+	else closeCtxPopover();
 }
 
 function contextWindowLabel(): string {
@@ -1041,6 +1152,10 @@ function buildView(): void {
 		event.preventDefault();
 		toggleModelMenu();
 	};
+	const ctxPop = el('div', 'bv-menu bv-ctx-pop');
+	ctxPop.id = 'bv-ctx-pop';
+	ctxPop.setAttribute('role', 'menu');
+	ctxPop.hidden = true;
 	const modelMenu = el('div', 'bv-menu bv-model-menu');
 	modelMenu.id = 'bv-model-menu';
 	modelMenu.setAttribute('role', 'menu');
@@ -1050,11 +1165,16 @@ function buildView(): void {
 	const telemetryCtx = el('span', 'bv-tele-ctx bv-tele-ctx-action');
 	telemetryCtx.setAttribute('role', 'button');
 	telemetryCtx.tabIndex = 0;
-	telemetryCtx.onclick = () => void compactContext();
+	telemetryCtx.setAttribute('aria-haspopup', 'menu');
+	telemetryCtx.setAttribute('aria-expanded', 'false');
+	telemetryCtx.onclick = (event) => {
+		event.stopPropagation();
+		toggleCtxPopover();
+	};
 	telemetryCtx.onkeydown = (event) => {
 		if (event.key !== 'Enter' && event.key !== ' ') return;
 		event.preventDefault();
-		void compactContext();
+		toggleCtxPopover();
 	};
 	telemetryBar.append(telemetryModel, telemetryTps, telemetryMeta, telemetryCtx);
 	// The field is the whole row: tapping the padding next to it focuses the
@@ -1079,13 +1199,20 @@ function buildView(): void {
 		for (const file of files) void addAttachment(file);
 	});
 
-	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu);
+	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu, ctxPop);
 	// Tapping anywhere else dismisses the model picker, like the header menus.
 	document.addEventListener('click', (event) => {
 		const target = event.target as Node | null;
-		if (!target || modelMenu.hidden) return;
-		if (modelMenu.contains(target) || telemetryModel.contains(target)) return;
-		toggleModelMenu(false);
+		if (!target) return;
+		if (!modelMenu.hidden && !modelMenu.contains(target) && !telemetryModel.contains(target)) toggleModelMenu(false);
+		if (!ctxPop.hidden && !ctxPop.contains(target) && !telemetryCtx.contains(target)) closeCtxPopover();
+	});
+	// Leaving the chat should not leave the popover open behind it.
+	document.addEventListener('keydown', (event) => {
+		if (event.key === 'Escape' && !ctxPop.hidden) {
+			event.stopPropagation();
+			closeCtxPopover();
+		}
 	});
 
 	view.append(head, children, messages, jump, composerWrap, modeMenu, moreMenu);

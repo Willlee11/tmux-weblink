@@ -1321,6 +1321,30 @@ export function renderShell(cfg: ShellConfig): string {
     left: 12px; right: 12px; top: auto; bottom: 100%; width: auto;
     max-height: 46vh; overflow-y: auto;
   }
+  /* Context popover: usage plus the two compaction actions, above the figure. */
+  .bv-ctx-pop {
+    left: auto; right: 8px; top: auto; bottom: 100%;
+    width: min(320px, calc(100vw - 24px));
+    gap: 2px; padding: 6px;
+  }
+  .bv-ctx-pop-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--panel-muted); padding: 4px 8px 0; }
+  .bv-ctx-pop-usage { font-family: var(--font-mono); font-size: 12px; color: var(--page-fg); padding: 2px 8px 6px; }
+  .bv-ctx-pop-btn {
+    display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left;
+    background: none; border: none; border-radius: 8px; padding: 8px; cursor: pointer;
+    color: var(--page-fg); font: inherit; touch-action: manipulation;
+  }
+  .bv-ctx-pop-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  .bv-ctx-pop-btn:disabled { opacity: 0.55; cursor: default; }
+  .bv-ctx-pop-btn:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: -1px; }
+  .bv-ctx-pop-label { font-size: 12.5px; font-weight: 500; }
+  .bv-ctx-pop-desc { font-size: 11px; color: var(--panel-muted); line-height: 1.45; }
+  .bv-ctx-pop-link {
+    background: none; border: none; padding: 6px 8px; text-align: left; cursor: pointer;
+    font: inherit; font-size: 11.5px; color: var(--panel-accent); text-decoration: underline;
+  }
+  .bv-ctx-pop-link:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: -1px; }
+  @media (pointer: coarse) { .bv-ctx-pop-btn { min-height: 40px; } .bv-ctx-pop-link { min-height: 40px; } }
   /* Model rows are one line of text, so they skip the icon column. */
   .bv-model-menu .bv-menu-item { grid-template-columns: minmax(0, 1fr); }
   /* Group heading inside a menu: "Model" / "Thinking". */
