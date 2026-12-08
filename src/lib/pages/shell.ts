@@ -1239,6 +1239,36 @@ export function renderShell(cfg: ShellConfig): string {
     border-bottom: 1px solid color-mix(in srgb, var(--panel-warn) 30%, transparent);
   }
   .bv-queue[hidden] { display: none; }
+  /* Pending approvals block the bot outright, so they get their own strip. */
+  .bv-approvals-bar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 12px; font-size: 11.5px;
+    color: var(--panel-warn);
+    background: color-mix(in srgb, var(--panel-warn) 12%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--panel-warn) 30%, transparent);
+  }
+  .bv-approvals-bar[hidden] { display: none; }
+  .bv-approvals-open {
+    background: none; border: none; padding: 2px 0; cursor: pointer;
+    color: inherit; font: inherit; text-align: left;
+    text-decoration: underline; text-underline-offset: 2px;
+    touch-action: manipulation;
+  }
+  @media (pointer: coarse) { .bv-approvals-open { min-height: 40px; } }
+  /* Empty transcript: role, task, and why nothing has happened yet. */
+  .bv-empty {
+    margin: auto; max-width: 420px; padding: 32px 16px;
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    text-align: center; color: var(--panel-muted);
+  }
+  .bv-empty-title { font-family: var(--font-mono); font-size: 13px; color: var(--page-fg); }
+  .bv-empty-task {
+    font-size: 12px; line-height: 1.5; color: var(--panel-muted);
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .bv-empty-status { font-size: 12px; line-height: 1.5; color: var(--panel-muted); margin-top: 4px; }
+  .bv-empty-status.error { color: var(--panel-danger); word-break: break-word; }
+  .bv-empty .btn { margin-top: 10px; }
   .bv-queue-clear {
     background: none; border: 1px solid color-mix(in srgb, var(--panel-warn) 45%, transparent);
     color: inherit; border-radius: 6px; font: inherit; font-size: 11px;
@@ -1363,6 +1393,13 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tele-ctx-action:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: 1px; }
   .bots-composer { display: flex; gap: 4px; padding: 6px 8px; align-items: stretch; }
   .bots-composer .btn.primary[aria-busy="true"] { opacity: 0.55; cursor: default; }
+  /* While a run is live the send button stops it instead (red, square glyph). */
+  .bots-composer .btn.primary.bv-send-stop {
+    background: var(--panel-danger); color: var(--panel-bg);
+  }
+  /* "Esc to stop" hint inside the telemetry strip. */
+  .bv-tele-hint { color: var(--panel-muted); opacity: 0.85; }
+  .bv-tele-hint[hidden] { display: none; }
   .bots-composer .btn.primary:disabled { filter: none; }
   .bots-composer textarea {
     flex: 1; resize: none; box-sizing: border-box;

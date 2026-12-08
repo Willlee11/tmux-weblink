@@ -302,6 +302,18 @@ if (sidebarEl) {
 // The brand handler in the shell page calls this synchronously, before paint.
 (window as any).__syncBotsViewport = syncBotsViewport;
 
+/** "2 requests waiting — Review" above the composer, for the bot on screen only. */
+function renderApprovalsBar(): void {
+	const bar = document.getElementById('bv-approvals-bar');
+	const button = bar?.querySelector('.bv-approvals-open') as HTMLButtonElement | null;
+	if (!bar || !button) return;
+	const id = state.activeId;
+	const pending = id ? state.approvals.filter((approval) => approval.botId === id).length : 0;
+	bar.hidden = pending === 0;
+	button.textContent = pending > 0 ? `${pending} request${pending === 1 ? '' : 's'} waiting — Review` : '';
+	button.title = pending > 0 ? 'Open the requests waiting for you' : '';
+}
+
 /**
  * Highlight exactly one sidebar bot row (or none) by touching the DOM directly.
  * The declarative rule in shell-client (last-view + view visibility) still owns the
@@ -369,6 +381,7 @@ function stashComposerDraft(botId: string | null): void {
 
 // ── state publishing ───────────────────────────────────────────────────────
 function renderSidebar(): void {
+	renderApprovalsBar();
 	// Bot rows live inside the session folder groups; here we only publish state
 	// for the sidebar renderer and update the badge in the settings popover.
 	const pending = state.approvals.length;
@@ -712,6 +725,13 @@ function renderTelemetry(): void {
 		ctx.classList.remove('warn', 'danger');
 		ctx.hidden = true;
 	}
+	const hint = bar.querySelector('.bv-tele-hint') as HTMLElement | null;
+	if (hint) {
+		const live = activeBot()?.status;
+		const running = live === 'running' || live === 'starting';
+		hint.hidden = !running;
+		if (running) hasContent = true;
+	}
 	// The badge doubles as the picker, so it needs a model to show.
 	const model = activeModel();
 	if (model) {
@@ -949,11 +969,33 @@ function buildView(): void {
 	);
 	// The endpoint stops the whole tree (cascade defaults to true), so the label says
 	// so: "Stop run" read like it only ended the current turn.
-	const stop = menuItem('', 'stop', 'Stop bot + sub-bots', () =>
-		withActive((id) => api(`/api/bots/${id}/stop`, { method: 'POST' }).then(() => refresh(true))),
-	);
+	// This one is destructive (cascade=true), so it asks first and reports after.
+	const stop = menuItem('', 'stop', 'Stop bot + sub-bots', () => {
+		const id = state.activeId;
+		if (!id) return;
+		const kids = state.bots.filter((bot) => bot.parentBotId === id).length;
+		const question =
+			kids > 0
+				? `Stop this bot and ${kids} sub-bot${kids === 1 ? '' : 's'}? Running work in all of them is lost.`
+				: 'Stop this bot? Running work is lost.';
+		if (!confirm(question)) return;
+		void api(`/api/bots/${id}/stop`, { method: 'POST' })
+			.then(() => {
+				pushItem({
+					kind: 'notice',
+					level: 'warn',
+					text: kids > 0 ? `Stopped bot and ${kids} sub-bot${kids === 1 ? '' : 's'}` : 'Bot stopped',
+				});
+				return refresh(true);
+			})
+			.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)));
+	});
 	stop.title = 'Stop this bot and every bot it spawned';
 	stop.setAttribute('aria-label', stop.title);
+	// …and the gentler one sits above it: this turn only, in the chat header.
+	const stopRun = menuItem('', 'stop', 'Stop run (this turn only)', () => void abortRun());
+	stopRun.title = 'Abort the current run; the bot and its session stay alive';
+	stopRun.setAttribute('aria-label', stopRun.title);
 	const del = menuItem('danger', 'delete', 'Delete bot', () => {
 		if (!state.activeId) return;
 		if (!confirm('Delete this bot and its session?')) return;
@@ -969,7 +1011,7 @@ function buildView(): void {
 	needsYou.id = 'bv-needs-you';
 	needsYou.title = 'Requests from any bot that are waiting for you';
 	// First entry: occasional but important, and it no longer earns header space.
-	moreMenu.append(needsYou, botSettings, allowAll, resume, stop, el('div', 'bv-menu-sep'), del);
+	moreMenu.append(needsYou, botSettings, allowAll, resume, stopRun, stop, el('div', 'bv-menu-sep'), del);
 
 	const setMoreMenuOpen = (open: boolean): void => {
 		if (open) setModeMenuOpen(false);
@@ -1060,6 +1102,16 @@ function buildView(): void {
 		);
 	};
 	queueBar.append(queueText, queueClear);
+
+	// Approvals are the one thing that blocks a bot completely, so they get a strip
+	// of their own instead of only living in the overflow menu.
+	const approvalsBar = el('div', 'bv-approvals-bar');
+	approvalsBar.id = 'bv-approvals-bar';
+	approvalsBar.hidden = true;
+	const approvalsButton = el('button', 'bv-approvals-open');
+	approvalsButton.type = 'button';
+	approvalsButton.onclick = () => void openInbox();
+	approvalsBar.appendChild(approvalsButton);
 
 	const attachStrip = el('div', 'bv-attach-strip');
 	attachStrip.id = 'bv-attach-strip';
@@ -1176,7 +1228,10 @@ function buildView(): void {
 		event.preventDefault();
 		toggleCtxPopover();
 	};
-	telemetryBar.append(telemetryModel, telemetryTps, telemetryMeta, telemetryCtx);
+	// "Esc to stop" lives in the strip so a phone user learns the shortcut too.
+	const telemetryHint = el('span', 'bv-tele-hint', 'Esc to stop');
+	telemetryHint.hidden = true;
+	telemetryBar.append(telemetryModel, telemetryTps, telemetryMeta, telemetryHint, telemetryCtx);
 	// The field is the whole row: tapping the padding next to it focuses the
 	// textarea too, instead of doing nothing.
 	composer.addEventListener('click', (event) => {
@@ -1199,7 +1254,7 @@ function buildView(): void {
 		for (const file of files) void addAttachment(file);
 	});
 
-	composerWrap.append(queueBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu, ctxPop);
+	composerWrap.append(queueBar, approvalsBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu, ctxPop);
 	// Tapping anywhere else dismisses the model picker, like the header menus.
 	document.addEventListener('click', (event) => {
 		const target = event.target as Node | null;
@@ -1228,12 +1283,34 @@ function setComposerError(message: string | null): void {
 	error.hidden = !message;
 }
 
+const SEND_ICON =
+	'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>';
+const STOP_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>';
+
+/** A live run has no "send" to offer: the button stops it instead (phones have no Esc). */
+function syncSendButton(): void {
+	const button = document.getElementById('bv-send') as HTMLButtonElement | null;
+	if (!button) return;
+	const status = activeBot()?.status;
+	const running = status === 'running' || status === 'starting';
+	button.classList.toggle('bv-send-stop', running);
+	button.innerHTML = running ? STOP_ICON : SEND_ICON;
+	button.title = running ? 'Stop run (Esc)' : 'Send';
+	button.setAttribute('aria-label', running ? 'Stop run (Esc)' : 'Send');
+	button.onclick = () => {
+		if (running) void abortRun();
+		else void sendInput();
+	};
+	if (!running) button.removeAttribute('aria-busy');
+}
+
 function setSending(value: boolean): void {
 	const button = document.getElementById('bv-send') as HTMLButtonElement | null;
 	if (!button) return;
 	button.disabled = value;
-	button.setAttribute('aria-busy', value ? 'true' : 'false');
-	button.title = value ? 'Sending…' : 'Send';
+	if (value) button.setAttribute('aria-busy', 'true');
+	else button.removeAttribute('aria-busy');
+	syncSendButton();
 }
 
 /** Images waiting to be sent with the next message. */
@@ -1761,6 +1838,8 @@ function activeBot(): Bot | null {
 function updateHeader(): void {
 	const bot = activeBot();
 	if (!bot) return;
+	// Send ⇄ Stop follows the run state, so a phone gets a stop control too.
+	syncSendButton();
 	const title = document.getElementById('bv-title');
 	const status = document.getElementById('bv-status');
 	const dot = document.getElementById('bv-dot') as HTMLElement | null;
@@ -2121,10 +2200,12 @@ function renderTranscript(): void {
 	const items = state.items.get(state.activeId) || [];
 	const follow = stickToBottom;
 	// An empty transcript (a fresh bot, or the state right after switching bots)
-	// has nothing to diff against, so it must wipe whatever the previous bot left.
+	// has nothing to diff against, so it must wipe whatever the previous bot left -
+	// and say what this bot is waiting for.
 	if (items.length === 0) {
-		if (box.childElementCount > 0) box.textContent = '';
+		box.textContent = '';
 		renderedItems = [];
+		box.appendChild(renderEmptyState());
 		ensureToolTimer();
 		return;
 	}
@@ -2172,6 +2253,46 @@ function renderTranscript(): void {
 	syncThinkingOpen(box, botIsLive());
 	if (follow) box.scrollTop = box.scrollHeight;
 	ensureToolTimer();
+}
+
+/** What an empty chat says: the role, the task, and why nothing has run yet. */
+function renderEmptyState(): HTMLElement {
+	const bot = activeBot();
+	const wrap = el('div', 'bv-empty');
+	if (!bot) return wrap;
+	wrap.appendChild(el('div', 'bv-empty-title', bot.title));
+	const task = (bot.task || '').trim().split('\n')[0];
+	if (task) {
+		const line = task.length > 120 ? `${task.slice(0, 120)}…` : task;
+		const taskLine = el('div', 'bv-empty-task', line);
+		taskLine.title = task;
+		wrap.appendChild(taskLine);
+	}
+	let text = 'Send a message to start.';
+	if (bot.status === 'queued') text = 'Waiting for a free slot in this project.';
+	else if (bot.status === 'starting') text = 'Starting…';
+	else if (bot.status === 'completed') text = 'No messages yet.';
+	else if (bot.status === 'failed') text = '';
+	wrap.appendChild(el('div', `bv-empty-status${bot.status === 'failed' ? ' error' : ''}`, text));
+	if (bot.status === 'failed') {
+		const detail = (bot.lastError || 'The bot failed before producing any output.').slice(0, 300);
+		wrap.appendChild(el('div', 'bv-empty-status error', detail));
+		const resume = el('button', 'btn', 'Resume');
+		resume.type = 'button';
+		resume.onclick = () => {
+			const id = state.activeId;
+			if (!id) return;
+			resume.disabled = true;
+			void api(`/api/bots/${id}/resume`, { method: 'POST' })
+				.then(() => refresh(true))
+				.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)))
+				.finally(() => {
+					resume.disabled = false;
+				});
+		};
+		wrap.appendChild(resume);
+	}
+	return wrap;
 }
 
 /**
@@ -2433,7 +2554,13 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 		if (!silent) {
 			const bot = activeBot();
 			const next = toBotStatus(event.status);
-			if (bot && next) bot.status = next;
+			if (bot && next) {
+				bot.status = next;
+				// The hub puts the failure reason on the event; without this the reason
+				// never reached the screen.
+				if (typeof event.error === 'string' && event.error) bot.lastError = event.error;
+				else if (next === 'running' || next === 'starting') bot.lastError = undefined;
+			}
 			if (next && ['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
 				state.queues.delete(botId);
 				refreshQueue();
