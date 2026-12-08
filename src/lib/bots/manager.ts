@@ -374,8 +374,10 @@ export class BotManager {
 		else if (rawProject.startsWith('~/')) rawProject = path.join(os.homedir(), rawProject.slice(2));
 		const projectPath = path.resolve(rawProject);
 		const id = this.store.newId();
-		const isolation = input.isolation || 'shared';
+		let isolation = input.isolation || 'shared';
 		let workspacePath = projectPath;
+		/** Set when the worktree could not be created; reported to the user below. */
+		let worktreeFailure: string | null = null;
 		if (isolation === 'worktree') {
 			const worktreeRoot = path.join(this.store.root, 'worktrees', id);
 			try {
@@ -385,8 +387,13 @@ export class BotManager {
 					stdio: 'ignore',
 				});
 				workspacePath = worktreeRoot;
-			} catch {
+			} catch (error) {
+				// Falling back to the project directory is fine for running, but the
+				// instance must stop claiming to be a worktree: deletion would otherwise
+				// treat the project itself as removable.
+				isolation = 'shared';
 				workspacePath = projectPath;
+				worktreeFailure = error instanceof Error ? error.message.split('\n')[0] : String(error);
 			}
 		}
 		const now = new Date().toISOString();
@@ -420,6 +427,14 @@ export class BotManager {
 		mkdirSync(this.store.sessionsDir(id), { recursive: true, mode: 0o700 });
 		this.store.saveInstance(inst);
 		this.emit(inst.id, { type: 'status', status: 'queued', at: now });
+		if (worktreeFailure) {
+			this.emit(inst.id, {
+				type: 'notice',
+				level: 'warn',
+				text: `Could not create a git worktree (${worktreeFailure}); running in the project directory instead (shared isolation).`,
+				at: now,
+			});
+		}
 		if (parent) {
 			// The parent's transcript shows its own orchestration, otherwise sub-bots
 			// appear out of nowhere (or look like they never happened).
@@ -1098,12 +1113,13 @@ export class BotManager {
 		if (images?.length) {
 			command.images = images.map((image) => ({ type: 'image', data: image.data, mimeType: image.mimeType }));
 		}
-		// A message written while the bot is working steers the current run: Pi queues
-		// it for after the running turn's tool calls instead of starting a second run
-		// (which it would reject). Passing the behavior while idle is harmless.
+		// Only a busy bot gets a streaming behaviour. Idle, the prompt is handed over as
+		// a fresh run - and a followUp queued while nothing is running would wait for an
+		// agent turn that never comes, which is how a "dispatched" task silently never
+		// started. Busy: steer by default (cuts into the current run), follow_up only
+		// when the caller asked for it.
 		const busy = this.streaming.has(id) || (inst ? BUSY_STATUSES.includes(inst.status) : false);
-		if (mode === 'follow_up') command.streamingBehavior = 'followUp';
-		else if (mode === 'steer' || busy) command.streamingBehavior = 'steer';
+		if (busy) command.streamingBehavior = mode === 'follow_up' ? 'followUp' : 'steer';
 		try {
 			await rpc.request(command, 30_000);
 		} catch (error) {
@@ -1120,8 +1136,13 @@ export class BotManager {
 
 	/**
 	 * A child finished: hand the result to the parent bot so it can integrate it
-	 * without polling. A busy parent gets it as a follow-up (after its
-	 * current turn), an idle one is resumed and prompted.
+	 * without polling.
+	 *
+	 * The result is the input the parent is scheduling on, so it is steered in rather
+	 * than queued: a busy parent gets it between the tool calls of its current turn
+	 * (deliver adds the behaviour only when the bot is actually busy), and an idle
+	 * parent simply starts a new turn. A follow-up here would wait for the end of a
+	 * turn that may be long.
 	 */
 	private notifyParentOfChild(inst: BotInstance, status: BotStatus, error?: string): void {
 		const parentId = inst.parentBotId;
@@ -1140,7 +1161,7 @@ export class BotManager {
 		void (async () => {
 			try {
 				await this.ensureRuntime(parentId);
-				await this.deliver(parentId, text, this.streaming.has(parentId) ? 'follow_up' : undefined);
+				await this.deliver(parentId, text, 'steer');
 			} catch {
 				/* parent not reachable right now; the notice still covers it */
 			}
@@ -1473,10 +1494,41 @@ export class BotManager {
 		this.pump();
 	}
 
+	/**
+	 * Which directory may be deleted with a worktree bot, or why nothing may be.
+	 *
+	 * Three independent conditions, all required:
+	 *  1. the instance really is a worktree bot,
+	 *  2. its workspace is not the project directory (a failed `git worktree add`
+	 *     leaves exactly that, and deleting it would wipe the user's sources),
+	 *  3. the workspace lives under `<store>/worktrees`, compared with a trailing
+	 *     separator so a sibling like `<store>/worktrees-evil` cannot slip through.
+	 */
+	private worktreeRemoval(inst: BotInstance): { path: string } | { skip: string } {
+		if (inst.isolation !== 'worktree') return { skip: 'the bot is not a worktree bot' };
+		const workspace = path.resolve(inst.workspacePath || '');
+		const project = path.resolve(inst.projectPath || '');
+		if (!workspace || workspace === project) return { skip: `its workspace is the project directory (${project})` };
+		const root = path.resolve(this.store.root, 'worktrees');
+		if (!workspace.startsWith(root + path.sep)) return { skip: `its workspace is outside ${root} (${workspace})` };
+		return { path: workspace };
+	}
+
 	deleteBot(id: string, cascade = true): void {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
 		if (cascade) for (const child of this.children(id)) this.deleteBot(child.id, true);
+		// Decide before the instance (and its event log) goes away, so a refusal can
+		// still be recorded on the bot.
+		const worktree = this.worktreeRemoval(inst);
+		if ('skip' in worktree) {
+			this.emit(id, {
+				type: 'notice',
+				level: 'warn',
+				text: `Not deleting any workspace: ${worktree.skip}. Nothing was removed from disk.`,
+				at: new Date().toISOString(),
+			});
+		}
 		try {
 			this.runtimes.get(id)?.kill();
 		} catch {
@@ -1488,13 +1540,13 @@ export class BotManager {
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);
 		this.recent.delete(id);
-		if (inst.isolation === 'worktree') {
+		if ('path' in worktree) {
 			try {
-				execFileSync('git', ['-C', inst.projectPath, 'worktree', 'remove', '--force', inst.workspacePath], { timeout: 20000, stdio: 'ignore' });
+				execFileSync('git', ['-C', inst.projectPath, 'worktree', 'remove', '--force', worktree.path], { timeout: 20000, stdio: 'ignore' });
 			} catch {
-				/* ignore */
+				/* ignore: rm below is the fallback */
 			}
-			rmSync(inst.workspacePath, { recursive: true, force: true });
+			rmSync(worktree.path, { recursive: true, force: true });
 		}
 		this.pump();
 	}

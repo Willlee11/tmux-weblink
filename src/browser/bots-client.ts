@@ -677,6 +677,8 @@ function renderChildren(): void {
 		row.title = `${kid.title} · ${kid.status} · depth ${kid.depth}`;
 		const kidNeeds = needsByBot.get(kid.id) ?? 0;
 		row.className = `bv-child${kidNeeds > 0 ? ' needs' : ''}`;
+		// The CSS breathes the dot of a working sub-bot, so it needs the status here.
+		row.dataset.status = kid.status;
 		row.title = `${kid.title} · ${kid.status}${kidNeeds > 0 ? ` · ${kidNeeds} waiting for approval` : ''}`;
 		row.innerHTML = `<span class="bv-child-dot" style="background:${statusColor(kid.status)}"></span><span class="bv-child-name">${escapeHtml(kid.title)}</span>`;
 		row.onclick = () => void openBot(kid.id);

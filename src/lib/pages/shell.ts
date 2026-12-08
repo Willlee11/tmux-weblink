@@ -319,14 +319,36 @@ export function renderShell(cfg: ShellConfig): string {
       inset 0 0 0 1px color-mix(in srgb, var(--panel-accent) 35%, transparent),
       inset 3px 0 0 color-mix(in srgb, var(--bot-status, var(--panel-accent)) 80%, transparent);
   }
-  /* Waiting on you: breathe, so a running conversation is noticed without a badge. */
+  /* Waiting on you: breathe, so a running conversation is noticed without a badge.
+     That applies to every bot (a human is needed, opened or not).
+     "Working" uses its own slower, shallower curve so busy and needs-you read
+     differently - and it applies to sub-bots too, since their glyph and their dot in
+     the strip are the only sign they are alive.
+     A finished bot is deliberately static: completed is a resting state, and the
+     accent colour is the only thing marking it as unseen.
+     Everything here respects reduced motion. */
   @media (prefers-reduced-motion: no-preference) {
     .session-item.bot-item[data-status="waiting_approval"] .bot-icon,
     .session-item.bot-item[data-status="waiting_input"] .bot-icon {
       animation: bot-wait 1.8s ease-in-out infinite;
     }
+    /* Sidebar glyph of any bot that is working. */
+    .session-item.bot-item[data-status="running"] .bot-icon {
+      animation: bot-run 2.2s ease-in-out infinite;
+    }
+    /* Its dot in the sub-bot strip (kept in one place, so the two duplicated strip
+       blocks in the mobile query cannot drift apart). */
+    .bv-child[data-status="running"] .bv-child-dot {
+      animation: bot-run 2.2s ease-in-out infinite;
+    }
+    /* The header pill breathes very faintly - subtler than the glyph, because it
+       carries text. */
+    .bv-status[data-status="running"] {
+      animation: bot-run 2.2s ease-in-out infinite;
+    }
   }
   @keyframes bot-wait { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+  @keyframes bot-run { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
   .settings-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; color: inherit; font: inherit; cursor: pointer; }
   .settings-item-icon { display: inline-flex; color: var(--panel-muted); flex: 0 0 auto; }
   .settings-item #bots-inbox-badge { margin-left: auto; }

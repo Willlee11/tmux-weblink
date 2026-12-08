@@ -185,7 +185,7 @@ export default function (pi) {
     botId: Type.String(),
   }), (p) => call('/status', p));
 
-  tool('bot_message', 'Message bot', 'Send a message to a child bot. When the bot is running the message steers it (redirects the current run) by default; pass mode=follow_up only when you want it queued until the bot stops.', Type.Object({
+  tool('bot_message', 'Message bot', 'Send a message to a child bot. Leave mode unset: an idle bot starts working on it immediately, and a running bot is steered (its current run is redirected). Pass mode=follow_up only when the bot is running and you want the message queued until that run finishes.', Type.Object({
     botId: Type.String(),
     text: Type.String(),
     mode: Type.Optional(Type.Union([Type.Literal('steer'), Type.Literal('follow_up')])),

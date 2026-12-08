@@ -68,7 +68,7 @@ describe('BotManager.input', () => {
 		expect(calls[0].streamingBehavior).toBeUndefined();
 	});
 
-	it('honours an explicit follow-up', async () => {
+	it('honours an explicit follow-up while the bot is running', async () => {
 		const inst = makeInstance('running');
 		manager.store.saveInstance(inst);
 		const calls: Command[] = [];
@@ -77,6 +77,22 @@ describe('BotManager.input', () => {
 		await manager.input(inst.id, 'after you finish', 'follow_up');
 
 		expect(calls[0]).toMatchObject({ streamingBehavior: 'followUp' });
+	});
+
+	it('never queues a follow-up for an idle bot', async () => {
+		// Idle means no agent turn is running, so a followUp would wait for one that
+		// never comes - the prompt has to start the run itself.
+		for (const status of ['completed', 'idle', 'cancelled'] as const) {
+			const inst = makeInstance(status);
+			manager.store.saveInstance(inst);
+			const calls: Command[] = [];
+			attachRuntime(manager, inst.id, calls);
+
+			await manager.input(inst.id, 'start working', 'follow_up');
+
+			expect(calls[0].streamingBehavior).toBeUndefined();
+			expect(calls[0]).toMatchObject({ type: 'prompt', message: 'start working' });
+		}
 	});
 
 	it('drops the queue banner when the run settles', () => {
