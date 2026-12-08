@@ -29,6 +29,13 @@ const MAX_CONCURRENT_PER_PROJECT = 8;
 const RESTART_RESUME_PROMPT =
 	'The hub restarted while you were mid-run; your previous turn was interrupted. Review what you had done so far (your session and any file changes are intact) and continue the task from where it stopped.';
 
+/**
+ * Tests build BotManagers with real instances; starting Pi there would spawn dozens of
+ * processes and (as it did once) take the machine down. Under a test runner the
+ * manager keeps its bookkeeping and never spawns: tests inject a fake runtime.
+ */
+const SPAWN_DISABLED = process.env.VITEST === 'true' || process.env.NODE_ENV === 'test';
+
 /** How long a delivered prompt may take to turn into a run before we say something. */
 const PROMPT_START_GRACE_MS = 25_000;
 /** Watchdog thresholds for a run that produces nothing (silent hang). */
@@ -164,6 +171,7 @@ const BINARY_PROBE_TTL_MS = 60_000;
  * where the reason can be reported on the bot itself.
  */
 function probeBinary(command: string, env: NodeJS.ProcessEnv): string | null {
+	if (SPAWN_DISABLED) return null;
 	const cached = binaryProbes.get(command);
 	if (cached && Date.now() - cached.at < BINARY_PROBE_TTL_MS) return cached.error;
 	let error: string | null = null;
@@ -214,6 +222,9 @@ export class BotManager {
 		this.token = this.store.token;
 		this.apiBase = `http://127.0.0.1:${port}/api/bots`;
 		// Bots interrupted by a hub restart are resumable from their session file.
+		// Two passes on purpose: resuming a bot runs pump(), which starts *other*
+		// queued bots - and marking those stale afterwards would be wrong.
+		const toWake: { id: string; interrupted: boolean }[] = [];
 		for (const inst of this.store.listInstances()) {
 			let changed = false;
 			let interrupted = false;
@@ -237,31 +248,32 @@ export class BotManager {
 				changed = true;
 			}
 			if (changed) this.store.saveInstance(inst);
-			if (!interrupted && inst.pendingMessage && inst.status !== 'queued') {
-				// Terminal, yet holding a message that never reached pi: bring it back so
-				// the ready timer can deliver it.
-				this.emit(inst.id, {
-					type: 'notice',
-					level: 'info',
-					text: 'Delivering a message that arrived before the restart.',
-					at: new Date().toISOString(),
-				});
-				this.resume(inst.id);
-				continue;
-			}
+			if (interrupted) toWake.push({ id: inst.id, interrupted: true });
+			else if (inst.pendingMessage && inst.status !== 'queued') toWake.push({ id: inst.id, interrupted: false });
+		}
+		for (const { id, interrupted } of toWake) {
 			if (interrupted) {
 				// Silence is the worst part of a restart: say what happened and that
 				// the bot is being brought back up automatically.
 				const at = new Date().toISOString();
-				this.emit(inst.id, { type: 'status', status: 'stale', at });
-				this.emit(inst.id, {
+				this.emit(id, { type: 'status', status: 'stale', at });
+				this.emit(id, {
 					type: 'notice',
 					level: 'warn',
 					text: 'The hub restarted while this bot was running; it is resuming automatically.',
 					at,
 				});
-				this.resume(inst.id);
+			} else {
+				// Terminal, yet holding a message that never reached pi: bring it back so
+				// the ready timer can deliver it.
+				this.emit(id, {
+					type: 'notice',
+					level: 'info',
+					text: 'Delivering a message that arrived before the restart.',
+					at: new Date().toISOString(),
+				});
 			}
+			this.resume(id);
 		}
 		this.startStallWatch();
 	}
@@ -495,6 +507,12 @@ export class BotManager {
 	}
 
 	private start(inst: BotInstance): void {
+		if (SPAWN_DISABLED) {
+			// A test runner must never spawn Pi (35 stray processes once froze the
+			// machine). Tests simulate a runtime by injecting one into `runtimes`.
+			this.setStatus(inst.id, 'idle');
+			return;
+		}
 		const template = this.getTemplate(inst.templateId);
 		if (!template) {
 			this.setStatus(inst.id, 'failed', 'template disappeared');
@@ -1064,14 +1082,34 @@ export class BotManager {
 		}
 	}
 
-	async input(id: string, text: string, mode?: 'steer' | 'follow_up', images?: PromptImage[], task?: string): Promise<void> {
+	/**
+	 * Accept a message for a bot. Returns `queued: true` when no runtime is available
+	 * yet (the bot is waiting behind others in its project): the message is stored on
+	 * the instance and delivered by the start timer, which is accepted, not a failure.
+	 */
+	async input(
+		id: string,
+		text: string,
+		mode?: 'steer' | 'follow_up',
+		images?: PromptImage[],
+		task?: string,
+	): Promise<{ queued: boolean }> {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
 		// A message that comes with a task replaces what the bot is working on, so the
 		// title can stay the role name. Recorded before the user event, so the header
 		// shows the new task together with that message.
 		if (typeof task === 'string' && task.trim()) this.setTask(id, task.trim());
-		await this.ensureRuntime(id);
+		let queued = false;
+		try {
+			await this.ensureRuntime(id);
+		} catch (error) {
+			// A bot that failed to start is a real error; one that is simply waiting for
+			// a slot has not failed, and the message below is still delivered later.
+			const state = this.store.getInstance(id);
+			if (!state || TERMINAL_STATUSES.includes(state.status)) throw error;
+			queued = true;
+		}
 		const at = new Date().toISOString();
 		// Persist before announcing: if the hub is restarted between the event and the
 		// hand-off, the next start replays the message instead of losing the task.
@@ -1084,6 +1122,11 @@ export class BotManager {
 		this.store.saveInstance(inst);
 		const stored = (images ?? []).map((image) => this.storeImage(id, image)).filter((image): image is { src: string; mimeType: string } => image !== null);
 		this.emit(id, { type: 'user', text, at, ...(stored.length ? { images: stored } : {}) });
+		if (queued) {
+			// No runtime to hand it to yet: leaving pendingMessage in place is the point,
+			// the ready timer replays it once the bot actually starts.
+			return { queued: true };
+		}
 		try {
 			await this.deliver(id, text, mode, images);
 			this.clearPendingMessage(id);
@@ -1093,6 +1136,7 @@ export class BotManager {
 			this.clearPendingMessage(id);
 			throw error;
 		}
+		return { queued: false };
 	}
 
 	/** Forget the message that was waiting to be handed to pi. */

@@ -191,8 +191,9 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		const body = await c.req.json().catch(() => ({})) as { botId?: string; text?: string; mode?: string; task?: string };
 		if (!body.botId || typeof body.text !== 'string') return c.json({ error: 'botId and text are required' }, 400);
 		try {
-			await manager.input(body.botId, body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined, undefined, typeof body.task === 'string' ? body.task : undefined);
-			return c.json({ ok: true });
+			const result = await manager.input(body.botId, body.text, body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined, undefined, typeof body.task === 'string' ? body.task : undefined);
+			// The orchestration tool sees the same distinction the UI does.
+			return c.json({ ok: true, ...(result.queued ? { queued: true } : {}) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
@@ -289,12 +290,15 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
 		try {
-			await manager.input(
+			const result = await manager.input(
 				c.req.param('id'),
 				body.text,
 				body.mode === 'follow_up' ? 'follow_up' : body.mode === 'steer' ? 'steer' : undefined,
 				images,
 			);
+			// 202 for "accepted, waiting for the bot to start": the client keeps its
+			// bubble instead of rolling it back as a failure.
+			if (result.queued) return c.json({ ok: true, queued: true }, 202);
 			return c.json({ ok: true });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);

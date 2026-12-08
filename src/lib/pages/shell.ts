@@ -1239,6 +1239,28 @@ export function renderShell(cfg: ShellConfig): string {
     border-bottom: 1px solid color-mix(in srgb, var(--panel-warn) 30%, transparent);
   }
   .bv-queue[hidden] { display: none; }
+  /* Connection banner: the only place that admits the hub is unreachable. */
+  .bv-conn-bar {
+    padding: 6px 12px; font-size: 11.5px;
+    border-bottom: 1px solid var(--panel-border);
+    color: var(--panel-muted);
+    background: color-mix(in srgb, var(--panel-muted) 12%, transparent);
+  }
+  .bv-conn-bar[hidden] { display: none; }
+  .bv-conn-bar.degraded { color: var(--panel-warn); background: color-mix(in srgb, var(--panel-warn) 12%, transparent); border-bottom-color: color-mix(in srgb, var(--panel-warn) 30%, transparent); }
+  .bv-conn-bar.offline { color: var(--panel-danger); background: color-mix(in srgb, var(--panel-danger) 12%, transparent); border-bottom-color: color-mix(in srgb, var(--panel-danger) 30%, transparent); }
+  .bv-conn-bar.ok { color: var(--panel-success); background: color-mix(in srgb, var(--panel-success) 12%, transparent); border-bottom-color: color-mix(in srgb, var(--panel-success) 30%, transparent); }
+  /* Pagination row at the top of the transcript: loading / start / retry. */
+  .bv-load-more {
+    align-self: center; display: flex; align-items: center; gap: 8px;
+    margin: 2px 0 8px; padding: 4px 10px;
+    font-size: 11px; color: var(--panel-muted);
+    border: 1px solid var(--panel-border); border-radius: 999px;
+    background: color-mix(in srgb, var(--page-bg), var(--panel-bg) 50%);
+  }
+  .bv-load-more .btn { height: 24px; min-height: 24px; padding: 0 10px; font-size: 11px; }
+  /* A message the hub accepted but has not handed to the model yet. */
+  .bv-user-queued { display: block; margin-top: 4px; font-size: 10.5px; color: var(--panel-muted); }
   /* Pending approvals block the bot outright, so they get their own strip. */
   .bv-approvals-bar {
     display: flex; align-items: center; gap: 8px;
@@ -1393,6 +1415,9 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tele-ctx-action:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: 1px; }
   .bots-composer { display: flex; gap: 4px; padding: 6px 8px; align-items: stretch; }
   .bots-composer .btn.primary[aria-busy="true"] { opacity: 0.55; cursor: default; }
+  /* Acknowledging a send: the glyph spins instead of the button just dimming. */
+  .bots-composer .btn.primary.bv-sending svg { animation: bv-spin 1s linear infinite; }
+  @keyframes bv-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
   /* While a run is live the send button stops it instead (red, square glyph). */
   .bots-composer .btn.primary.bv-send-stop {
     background: var(--panel-danger); color: var(--panel-bg);

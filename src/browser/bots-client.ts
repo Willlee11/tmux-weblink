@@ -50,7 +50,7 @@ type ToolItem = {
 	startedAt?: number;
 };
 type Item =
-	| { kind: 'user'; text: string; images?: { src: string; mimeType?: string }[]; pending?: boolean }
+	| { kind: 'user'; text: string; images?: { src: string; mimeType?: string }[]; pending?: boolean; queued?: boolean }
 	| { kind: 'assistant'; text: string; thinking: string }
 	| ToolItem
 	| { kind: 'approval'; approval: Approval; decided?: 'allowed' | 'denied' }
@@ -107,6 +107,11 @@ const state = {
 	}>(),
 	ws: null as WebSocket | null,
 	lastSocketAt: 0,
+	/** ok: hub reachable; degraded: retrying; offline: the browser has no network. */
+	connection: 'ok' as 'ok' | 'degraded' | 'offline',
+	refreshFailures: 0,
+	/** When set, the strip shows "Reconnected" until then. */
+	reconnectedUntil: 0,
 	pollTimer: 0,
 	renderQueued: false,
 };
@@ -1087,6 +1092,9 @@ function buildView(): void {
 	});
 
 	const composerWrap = el('div', 'bots-composer-wrap');
+	const connBar = el('div', 'bv-conn-bar');
+	connBar.id = 'bv-conn-bar';
+	connBar.hidden = true;
 	const queueBar = el('div', 'bv-queue');
 	queueBar.id = 'bv-queue';
 	queueBar.hidden = true;
@@ -1254,7 +1262,7 @@ function buildView(): void {
 		for (const file of files) void addAttachment(file);
 	});
 
-	composerWrap.append(queueBar, approvalsBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu, ctxPop);
+	composerWrap.append(connBar, queueBar, approvalsBar, attachStrip, suggestions, composerError, filePicker, composer, telemetryBar, modelMenu, ctxPop);
 	// Tapping anywhere else dismisses the model picker, like the header menus.
 	document.addEventListener('click', (event) => {
 		const target = event.target as Node | null;
@@ -1308,9 +1316,18 @@ function setSending(value: boolean): void {
 	const button = document.getElementById('bv-send') as HTMLButtonElement | null;
 	if (!button) return;
 	button.disabled = value;
-	if (value) button.setAttribute('aria-busy', 'true');
-	else button.removeAttribute('aria-busy');
-	syncSendButton();
+	if (value) {
+		button.setAttribute('aria-busy', 'true');
+		// Something has to move while the hub acknowledges: a spinner, not just opacity.
+		button.classList.add('bv-sending');
+		button.innerHTML = icon('spinner', 'width="16" height="16"');
+		button.title = 'Sending…';
+		button.setAttribute('aria-label', 'Sending…');
+	} else {
+		button.removeAttribute('aria-busy');
+		button.classList.remove('bv-sending');
+		syncSendButton();
+	}
 }
 
 /** Images waiting to be sent with the next message. */
@@ -1592,12 +1609,18 @@ async function sendInput(): Promise<void> {
 
 	try {
 		// The server steers a running bot (Pi queues the message for after the
-		// current turn's tool calls) instead of rejecting it.
-		await api(`/api/bots/${botId}/input`, {
+		// current turn's tool calls) instead of rejecting it. A bot that is still
+		// queued answers 202: accepted, waiting for its turn - keep the bubble.
+		const res = await api<{ ok?: boolean; queued?: boolean }>(`/api/bots/${botId}/input`, {
 			method: 'POST',
 			body: JSON.stringify({ text: message, images: outgoing.length ? outgoing.map(({ data, mimeType }) => ({ data, mimeType })) : undefined }),
 		});
 		clearDraft(botId);
+		if (res?.queued) {
+			optimistic.queued = true;
+			state.items.set(botId, state.items.get(botId) || []);
+			scheduleRender();
+		}
 	} catch (error) {
 		// Roll the optimistic bubble back and hand the text (and images) back.
 		const current = state.items.get(botId) || [];
@@ -1688,6 +1711,7 @@ async function openBot(id: string): Promise<void> {
 	state.eventsAll.delete(id);
 	state.eventsDone.delete(id);
 	loadingEarlier = false;
+	earlierFailed = false;
 	userScrolledUp = false;
 	stickToBottom = true;
 	// A queue cached from a previous runtime must not survive reopening the chat;
@@ -1755,6 +1779,7 @@ function openBotsSocket(id: string): void {
 		// would otherwise be folded into the new bot's state.
 		if (state.ws !== ws) return;
 		state.lastSocketAt = Date.now();
+		noteConnectionFromSocket();
 		try {
 			const parsed = JSON.parse(String(event.data)) as Record<string, unknown>;
 			rememberLiveEvent(parsed);
@@ -1812,7 +1837,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('pageshow', (event) => {
 	if ((event as PageTransitionEvent).persisted) recoverBotsSocket();
 });
-window.addEventListener('online', () => recoverBotsSocket());
+window.addEventListener('online', () => {
+	setConnection('ok');
+	recoverBotsSocket();
+});
+window.addEventListener('offline', () => setConnection('offline'));
 // iOS can miss the visualViewport event that follows a keyboard dismissal; poll
 // the geometry cheaply while the chat is open so the layout never stays stale.
 window.setInterval(() => {
@@ -1829,6 +1858,9 @@ window.setInterval(() => {
 	if (document.hidden || !state.activeId) return;
 	const ws = state.ws;
 	if (!ws || ws.readyState !== WebSocket.OPEN) recoverBotsSocket();
+	// A socket that stopped talking is as good as gone: the hub pings every few seconds.
+	if (navigator.onLine === false) setConnection('offline');
+	else if (state.activeId && Date.now() - state.lastSocketAt > 60_000 && state.connection === 'ok') setConnection('degraded');
 }, 20_000);
 
 function activeBot(): Bot | null {
@@ -1858,6 +1890,21 @@ function updateHeader(): void {
 		}
 	}
 	if (status) {
+		if (state.connection !== 'ok') {
+			// The last known status is a guess while the hub is unreachable: say so
+			// instead of leaving a stale "running" on screen.
+			status.textContent = '?';
+			status.dataset.status = 'unknown';
+			status.style.color = 'var(--panel-muted)';
+			status.title = state.connection === 'offline' ? 'Offline — status unknown' : 'Connection lost — status unknown';
+			status.setAttribute('aria-label', status.title);
+			status.classList.remove('bv-status-link');
+			status.removeAttribute('role');
+			status.removeAttribute('tabindex');
+			const dotUnknown = document.getElementById('bv-dot');
+			if (dotUnknown) dotUnknown.style.background = 'var(--panel-muted)';
+			return;
+		}
 		// A pill carries the state itself; the template and path stay in the tooltip
 		// so a phone header keeps one row. For a child bot it also leads back to the
 		// parent: same pill, just clickable.
@@ -2062,6 +2109,7 @@ function renderItem(item: Item): HTMLElement {
 			}
 			bubble.appendChild(strip);
 		}
+		if (item.queued) bubble.appendChild(el('span', 'bv-user-queued', 'Queued — it will run once the bot starts'));
 		return bubble;
 	}
 	if (item.kind === 'assistant') {
@@ -2250,6 +2298,7 @@ function renderTranscript(): void {
 			entry.snapshot = snapshot;
 		}
 	}
+	renderLoadMoreRow(box);
 	syncThinkingOpen(box, botIsLive());
 	if (follow) box.scrollTop = box.scrollHeight;
 	ensureToolTimer();
@@ -2310,6 +2359,9 @@ function rebuildTranscript(id: string): void {
  * Ask the hub for the page of events just before the ones we hold. The offset is
  * the number of events already loaded, counted back from the end of the log.
  */
+/** Set when the last page request failed; the row offers a retry instead of a toast. */
+let earlierFailed = false;
+
 function loadEarlierPage(): void {
 	const id = state.activeId;
 	if (!id || loadingEarlier || state.eventsDone.get(id)) return;
@@ -2318,6 +2370,8 @@ function loadEarlierPage(): void {
 	const offset = (state.eventsAll.get(id) || []).length;
 	if (offset === 0) return;
 	loadingEarlier = true;
+	earlierFailed = false;
+	renderLoadMoreRow(box);
 	void api<Record<string, unknown>[]>(`/api/bots/${id}/events?limit=${PAGE}&offset=${offset}`)
 		.then((older) => {
 			if (state.activeId !== id) return;
@@ -2333,14 +2387,57 @@ function loadEarlierPage(): void {
 			rebuildTranscript(id);
 			box.scrollTop = previousTop + (box.scrollHeight - previousHeight);
 		})
-		.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)))
+		.catch(() => {
+			// The reader is at the top of the transcript, so a composer error at the
+			// bottom is invisible: report it on the row they are looking at.
+			earlierFailed = true;
+		})
 		.finally(() => {
 			// Reset after the scroll our own resize caused has been dispatched, so one
 			// gesture cannot queue a second page.
 			requestAnimationFrame(() => {
 				loadingEarlier = false;
+				const current = document.getElementById('bots-messages');
+				if (current) renderLoadMoreRow(current);
 			});
 		});
+}
+
+/**
+ * The first row of the transcript: loading / start-of-conversation / retry. Hidden
+ * when there is nothing to say (everything is loaded and the reader is not waiting).
+ */
+function renderLoadMoreRow(box: HTMLElement): void {
+	const id = state.activeId;
+	const existing = box.querySelector(':scope > .bv-load-more') as HTMLElement | null;
+	if (!id) {
+		existing?.remove();
+		return;
+	}
+	const done = state.eventsDone.get(id) === true;
+	let row: HTMLElement | null = existing;
+	if (!loadingEarlier && !done && !earlierFailed) {
+		existing?.remove();
+		return;
+	}
+	if (!row) {
+		row = el('div', 'bv-load-more');
+		box.prepend(row);
+	}
+	row.textContent = '';
+	if (loadingEarlier) {
+		row.appendChild(el('span', 'bv-load-more-text', 'Loading earlier…'));
+		return;
+	}
+	if (earlierFailed) {
+		row.appendChild(el('span', 'bv-load-more-text', "Couldn't load earlier messages"));
+		const retry = el('button', 'btn', 'Retry');
+		retry.type = 'button';
+		retry.onclick = () => loadEarlierPage();
+		row.appendChild(retry);
+		return;
+	}
+	row.appendChild(el('span', 'bv-load-more-text', 'Start of conversation'));
 }
 
 /** A run the hub is actually driving; a tool left open by a dead runtime is frozen. */
@@ -2673,6 +2770,8 @@ function contentThinking(message: Record<string, unknown>): string {
 async function refresh(deep = false): Promise<void> {
 	try {
 		const [bots, approvals] = await Promise.all([api<Bot[]>('/api/bots'), api<Approval[]>('/api/bots/approvals')]);
+		state.refreshFailures = 0;
+		setConnection(navigator.onLine === false ? 'offline' : 'ok');
 		state.bots = bots;
 		state.approvals = approvals;
 		// The open bot is on screen, so it is read: without this a live `updatedAt`
@@ -2685,9 +2784,58 @@ async function refresh(deep = false): Promise<void> {
 			const list = await api<Record<string, unknown>[]>(`/api/bots/${state.activeId}/events?limit=${INITIAL_PAGE}`);
 			replay(list);
 		}
-	} catch (error) {
-		/* keep the UI quiet when the hub is briefly unreachable */
+	} catch {
+		// Two failures in a row is no longer "a blip": say so instead of showing the
+		// last known state as if it were live.
+		state.refreshFailures += 1;
+		setConnection(navigator.onLine === false ? 'offline' : state.refreshFailures >= 2 ? 'degraded' : state.connection);
 	}
+}
+
+/** Connection banner above the composer; the header pill follows it too. */
+function setConnection(next: 'ok' | 'degraded' | 'offline'): void {
+	const previous = state.connection;
+	if (previous !== 'ok' && next === 'ok') state.reconnectedUntil = Date.now() + 2000;
+	state.connection = next;
+	renderConnectionBar();
+	updateHeader();
+}
+
+function renderConnectionBar(): void {
+	const bar = document.getElementById('bv-conn-bar');
+	if (!bar) return;
+	const reconnected = Date.now() < state.reconnectedUntil;
+	if (state.connection === 'offline') {
+		bar.textContent = 'Offline — check your network';
+		bar.hidden = false;
+		bar.className = 'bv-conn-bar offline';
+	} else if (state.connection === 'degraded') {
+		const attempts = state.refreshFailures;
+		bar.textContent = attempts > 0 ? `Connection lost — retrying… (${attempts})` : 'Connection lost — retrying…';
+		bar.hidden = false;
+		bar.className = 'bv-conn-bar degraded';
+	} else if (reconnected) {
+		bar.textContent = 'Reconnected';
+		bar.hidden = false;
+		bar.className = 'bv-conn-bar ok';
+		window.setTimeout(() => {
+			if (Date.now() >= state.reconnectedUntil) renderConnectionBar();
+		}, 2100);
+	} else {
+		bar.hidden = true;
+		bar.textContent = '';
+	}
+}
+
+/** A silent socket is a broken socket: the hub pings, so 60s of silence is stale. */
+function noteConnectionFromSocket(): void {
+	if (navigator.onLine === false) {
+		if (state.connection !== 'offline') setConnection('offline');
+		return;
+	}
+	if (state.connection === 'ok') return;
+	state.refreshFailures = 0;
+	setConnection('ok');
 }
 
 async function refreshBotsOnly(): Promise<void> {
