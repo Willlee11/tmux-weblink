@@ -1,3 +1,4 @@
+import { splitCommas, splitLines } from './format.js';
 import type { TemplateManifest } from '../lib/bots/types.js';
 
 /**
@@ -20,13 +21,6 @@ export type TemplateFormValues = {
 	projectResources: 'ignore' | 'inherit';
 	orchestrator: boolean;
 };
-
-function splitLines(value: string): string[] {
-	return value
-		.split('\n')
-		.map((entry) => entry.trim())
-		.filter(Boolean);
-}
 
 /**
  * Build the manifest to save.
@@ -64,10 +58,7 @@ export function buildTemplateManifest(
 	putList('packages', splitLines(values.packagesText));
 	put('mcp', values.mcpServers ? { mcpServers: values.mcpServers } : undefined);
 
-	const deny = values.denyText
-		.split(',')
-		.map((entry) => entry.trim())
-		.filter(Boolean);
+	const deny = splitCommas(values.denyText);
 	if (values.allow.length || deny.length) manifest.tools = { allow: values.allow, deny };
 	else delete record.tools;
 

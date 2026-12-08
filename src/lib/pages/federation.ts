@@ -1,10 +1,8 @@
 import { cssVarsStyle } from '../theme.js';
 import type { TmuxWebTheme } from '../themes/types.js';
 import type { AgentClientStatus } from '../agent-client.js';
+import { escapeHtml } from '../html.js';
 
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 export interface FederationPageData {
 	config: { hub?: string; token?: string; name?: string; enabled?: boolean };

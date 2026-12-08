@@ -9,10 +9,8 @@ import {
 	newSessionModalHTML,
 	newSessionModalScript,
 } from '../shared-layout.js';
+import { escapeHtml } from '../html.js';
 
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 function formatDate(ts: number): string {
 	const d = new Date(ts);

@@ -7,6 +7,7 @@
  * both surfaces cannot drift apart.
  */
 import { icon, type IconName } from '../lib/icons.js';
+import { escapeHtml } from '../lib/html.js';
 
 export type OverlayMenuItem = {
 	icon: IconName;
@@ -21,9 +22,6 @@ type OpenMenu = { anchor: HTMLElement; dispose: () => void };
 
 let open: OpenMenu | null = null;
 
-function escapeHtml(value: string): string {
-	return value.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char] as string);
-}
 
 export function closeOverlayMenu(): void {
 	open?.dispose();

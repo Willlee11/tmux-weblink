@@ -6,7 +6,3 @@ export function escapeHtml(value: string): string {
 		.replace(/"/g, '&quot;')
 		.replace(/'/g, '&#39;');
 }
-
-export function escapeAttr(value: string): string {
-	return escapeHtml(value);
-}

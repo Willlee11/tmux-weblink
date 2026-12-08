@@ -8,10 +8,8 @@ import {
 	newSessionModalHTML,
 	newSessionModalScript,
 } from '../shared-layout.js';
+import { escapeHtml } from '../html.js';
 
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 /** Compact relative time, e.g. "just now", "5m ago", "3h ago", "2d ago". */
 function relativeTime(ts: number, now: number): string {

@@ -3,8 +3,6 @@
  * Catches duplicate top-level declarations (e.g. fetchWindows) before runtime.
  */
 import { notesDrawerScript } from '../src/lib/notes-drawer.js';
-import { windowsDrawerScript } from '../src/lib/windows-drawer.js';
-import { sessionsDrawerScript } from '../src/lib/sessions-drawer.js';
 
 const SESSION = '__drawer_check__';
 
@@ -19,11 +17,7 @@ function assertParses(label: string, code: string): void {
 	}
 }
 
-const combined = [
-	notesDrawerScript(`session:${SESSION}`),
-	windowsDrawerScript(SESSION),
-	sessionsDrawerScript(SESSION),
-].join('\n\n');
+const combined = notesDrawerScript(`session:${SESSION}`);
 
 assertParses('combined drawer scripts', combined);
 console.log('[check:drawer-scripts] OK');

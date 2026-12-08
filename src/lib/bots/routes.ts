@@ -410,13 +410,17 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	// ── per-instance configuration (user only) ─────────────────────────────
 	// The template stays the default; these endpoints only store the differences and
 	// never restart a run - the response says whether the caller should.
-	const runtimeTouching = ['inheritGlobal', 'system', 'skills', 'extensions', 'packages', 'tools'] as const;
+	const runtimeTouching = ['inheritGlobal', 'blockImages', 'system', 'skills', 'extensions', 'packages', 'tools'] as const;
 
 	function parseOverridePatch(body: Record<string, unknown>): { patch: NonNullable<BotInstance['overrides']> } | { error: string } {
 		const patch: NonNullable<BotInstance['overrides']> = {};
 		if (body.inheritGlobal !== undefined) {
 			if (typeof body.inheritGlobal !== 'boolean') return { error: 'inheritGlobal must be a boolean' };
 			patch.inheritGlobal = body.inheritGlobal;
+		}
+		if (body.blockImages !== undefined) {
+			if (typeof body.blockImages !== 'boolean') return { error: 'blockImages must be a boolean' };
+			patch.blockImages = body.blockImages;
 		}
 		if (body.system !== undefined) {
 			if (typeof body.system !== 'string') return { error: 'system must be a string' };

@@ -6,6 +6,7 @@ import os from 'node:os';
 import type { WebSocket } from 'ws';
 import { getBotStore } from './store.js';
 import { ensureSeedTemplates } from './seed-templates.js';
+import { uniqueList } from './lists.js';
 import { materialize, scanSkillDirs, THINKING_LEVELS } from './materialize.js';
 import { PiRpc } from './rpc.js';
 import { TelemetryTracker, type Usage } from './telemetry.js';
@@ -28,6 +29,8 @@ const MAX_CONCURRENT_PER_PROJECT = 8;
 const RESTART_RESUME_PROMPT =
 	'The hub restarted while you were mid-run; your previous turn was interrupted. Review what you had done so far (your session and any file changes are intact) and continue the task from where it stopped.';
 
+/** How long a delivered prompt may take to turn into a run before we say something. */
+const PROMPT_START_GRACE_MS = 25_000;
 /** Watchdog thresholds for a run that produces nothing (silent hang). */
 const STALL_WATCH_INTERVAL_MS = 20_000;
 const STALL_WARN_MS = 120_000;
@@ -151,18 +154,6 @@ function scanExtensionDirs(root: string): string[] {
 }
 
 /** Trim, drop blanks and duplicates, keep the first occurrence's order. */
-function uniqueList(values: (string | undefined)[]): string[] {
-	const seen = new Set<string>();
-	const out: string[] = [];
-	for (const value of values) {
-		const entry = (value || '').trim();
-		if (!entry || seen.has(entry)) continue;
-		seen.add(entry);
-		out.push(entry);
-	}
-	return out;
-}
-
 /** Recent `pi --version` probes, so a dead PATH is reported once, not per bot. */
 const binaryProbes = new Map<string, { at: number; error: string | null }>();
 const BINARY_PROBE_TTL_MS = 60_000;
@@ -184,11 +175,6 @@ function probeBinary(command: string, env: NodeJS.ProcessEnv): string | null {
 	}
 	binaryProbes.set(command, { at: Date.now(), error });
 	return error;
-}
-
-/** Dedupe and drop blanks: these lists become package specs and resource paths. */
-function cleanList(values: string[]): string[] {
-	return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
 }
 
 export class BotManager {
@@ -220,6 +206,8 @@ export class BotManager {
 	private runningTools = new Map<string, Set<string>>();
 	/** Bots already warned during the current silent period. */
 	private stallWarned = new Set<string>();
+	/** Prompts accepted by pi but not followed by `agent_start` yet: at -> since when. */
+	private awaitingStart = new Map<string, number>();
 	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
@@ -289,7 +277,35 @@ export class BotManager {
 		timer.unref?.();
 	}
 
+	/**
+	 * A prompt pi accepted but never started running. Different from the silent-run
+	 * check below: this looks at a short window right after delivery, where the usual
+	 * symptom is a rejected request (unsupported images, quota) that would otherwise
+	 * leave the bot sitting at "done" with nothing to show.
+	 */
+	private checkAwaitingStart(): void {
+		if (this.awaitingStart.size === 0) return;
+		const now = Date.now();
+		for (const [id, at] of [...this.awaitingStart]) {
+			const inst = this.store.getInstance(id);
+			if (!inst || TERMINAL_STATUSES.includes(inst.status) || !this.runtimes.has(id)) {
+				// Nothing left to wait for: it ended (or the process is gone).
+				this.awaitingStart.delete(id);
+				continue;
+			}
+			if (now - at < PROMPT_START_GRACE_MS) continue;
+			this.awaitingStart.delete(id);
+			this.emit(id, {
+				type: 'notice',
+				level: 'warn',
+				text: 'No run started after the prompt — the model may have rejected it (unsupported images, quota, or provider error). If this bot\'s history holds images, enable "Block images" in Bot settings.',
+				at: new Date().toISOString(),
+			});
+		}
+	}
+
 	private checkStalls(): void {
+		this.checkAwaitingStart();
 		const now = Date.now();
 		for (const inst of this.store.listInstances()) {
 			if (inst.status !== 'running') {
@@ -582,6 +598,7 @@ export class BotManager {
 		this.stallWarned.delete(botId);
 		switch (type) {
 			case 'agent_start':
+				this.awaitingStart.delete(botId);
 				this.streaming.add(botId);
 				this.tracker(botId).agentStart();
 				this.sendLiveTelemetry(botId, at, true);
@@ -1157,12 +1174,16 @@ export class BotManager {
 		if (busy) command.streamingBehavior = mode === 'follow_up' ? 'followUp' : 'steer';
 		try {
 			await rpc.request(command, 30_000);
+			// Accepted, but pi may still refuse to run it (unsupported images, quota,
+			// provider error). Watch for the run actually starting.
+			this.awaitingStart.set(id, Date.now());
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			// Our status can lag behind the agent; treat the "already streaming"
 			// rejection as a retryable steer instead of dropping the message.
 			if (!command.streamingBehavior && /stream/i.test(message)) {
 				await rpc.request({ ...command, streamingBehavior: 'steer' }, 30_000);
+				this.awaitingStart.set(id, Date.now());
 				return;
 			}
 			throw error;
@@ -1229,6 +1250,7 @@ export class BotManager {
 		}
 		this.runtimes.clear();
 		this.queues.clear();
+		this.awaitingStart.clear();
 	}
 
 	stop(id: string, cascade = true): void {
@@ -1243,6 +1265,7 @@ export class BotManager {
 		}
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
+		this.awaitingStart.delete(id);
 		this.clearQueueState(id);
 		this.expireApprovals(id, 'The bot was stopped before this was answered.');
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
@@ -1271,14 +1294,15 @@ export class BotManager {
 		if (!patch) return inst;
 		const next: NonNullable<BotInstance['overrides']> = { ...(inst.overrides || {}) };
 		if (patch.inheritGlobal !== undefined) next.inheritGlobal = patch.inheritGlobal;
+		if (patch.blockImages !== undefined) next.blockImages = patch.blockImages;
 		if (patch.system !== undefined) next.system = patch.system;
-		if (patch.skills !== undefined) next.skills = cleanList(patch.skills);
-		if (patch.extensions !== undefined) next.extensions = cleanList(patch.extensions);
-		if (patch.packages !== undefined) next.packages = cleanList(patch.packages);
+		if (patch.skills !== undefined) next.skills = uniqueList(patch.skills);
+		if (patch.extensions !== undefined) next.extensions = uniqueList(patch.extensions);
+		if (patch.packages !== undefined) next.packages = uniqueList(patch.packages);
 		if (patch.tools !== undefined) {
 			const tools = { ...(next.tools || {}) };
-			if (patch.tools.allow !== undefined) tools.allow = cleanList(patch.tools.allow);
-			if (patch.tools.deny !== undefined) tools.deny = cleanList(patch.tools.deny);
+			if (patch.tools.allow !== undefined) tools.allow = uniqueList(patch.tools.allow);
+			if (patch.tools.deny !== undefined) tools.deny = uniqueList(patch.tools.deny);
 			next.tools = tools;
 		}
 		inst.overrides = next;
@@ -1327,9 +1351,9 @@ export class BotManager {
 		const overrides = inst.overrides || {};
 		const manifest: TemplateManifest = { ...template.manifest };
 		if (overrides.system !== undefined) manifest.system = overrides.system;
-		if (overrides.skills !== undefined) manifest.skills = cleanList(overrides.skills);
-		if (overrides.extensions !== undefined) manifest.extensions = cleanList(overrides.extensions);
-		if (overrides.packages !== undefined) manifest.packages = cleanList(overrides.packages);
+		if (overrides.skills !== undefined) manifest.skills = uniqueList(overrides.skills);
+		if (overrides.extensions !== undefined) manifest.extensions = uniqueList(overrides.extensions);
+		if (overrides.packages !== undefined) manifest.packages = uniqueList(overrides.packages);
 		if (overrides.tools) {
 			// Same merge rule as materialize: a key present on the instance replaces the
 			// template array, a missing one keeps what the template had.
@@ -1571,6 +1595,7 @@ export class BotManager {
 		}
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
+		this.awaitingStart.delete(id);
 		this.expireApprovals(id, 'The bot was deleted before this was answered.');
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);

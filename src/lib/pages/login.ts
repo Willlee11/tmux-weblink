@@ -1,5 +1,6 @@
 import { cssVarsStyle } from '../theme.js';
 import type { TmuxWebTheme } from '../themes/types.js';
+import { escapeHtml } from '../html.js';
 
 export function renderLoginPage(opts: { setupMode: boolean; error?: string; theme: TmuxWebTheme }): string {
 	const { setupMode, error, theme } = opts;
@@ -207,11 +208,3 @@ export function renderLoginPage(opts: { setupMode: boolean; error?: string; them
 </html>`;
 }
 
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
-}

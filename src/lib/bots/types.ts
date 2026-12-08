@@ -1,4 +1,12 @@
-export type RuntimeMode = 'supervised' | 'parent-supervised' | 'full-access' | 'auto-accept-edits';
+export type RuntimeMode =
+	| 'supervised'
+	| 'parent-supervised'
+	| 'full-access'
+	/**
+	 * @deprecated Legacy value: the bot constructor rewrites it to `supervised`. It
+	 * stays in the union only so stored instances can be read and migrated.
+	 */
+	| 'auto-accept-edits';
 
 export type ProjectResources = 'ignore' | 'inherit';
 
@@ -87,6 +95,12 @@ export type BotInstance = {
 	overrides?: {
 		/** Pull the host agent's skills/extensions/packages in as well (opt-in). */
 		inheritGlobal?: boolean;
+		/**
+		 * Never send image content to the model (`images.blockImages`). The usual reason
+		 * is a model without image support and a history that already contains images,
+		 * where every request fails.
+		 */
+		blockImages?: boolean;
 		system?: string;
 		skills?: string[];
 		extensions?: string[];

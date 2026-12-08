@@ -58,7 +58,7 @@ type Item =
 
 import { icon, type IconName } from '../lib/icons.js';
 import { createMarkdownRenderer } from './markdown.js';
-import { formatDuration } from './format.js';
+import { formatDuration, splitLines } from './format.js';
 import { clearLastView, saveLastView } from './last-view.js';
 import { botStatusColor } from './status-colors.js';
 import type {
@@ -70,6 +70,7 @@ import type {
 	TemplateManifest,
 } from '../lib/bots/types.js';
 import { buildTemplateManifest } from './template-manifest.js';
+import { escapeHtml } from '../lib/html.js';
 
 /** Assistant and user messages are markdown; tool output stays preformatted. */
 const renderMarkdown = createMarkdownRenderer(document);
@@ -1224,10 +1225,6 @@ function renderSuggestions(): void {
 		row.onclick = () => acceptSuggestion(index);
 		panel.appendChild(row);
 	});
-}
-
-function escapeHtml(value: string): string {
-	return value.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char] as string);
 }
 
 async function refreshSuggestions(): Promise<void> {
@@ -2520,6 +2517,8 @@ type ConfigLists = { skills: string[]; extensions: string[]; packages: string[] 
 
 type BotOverrides = {
 	inheritGlobal?: boolean;
+	/** Never send image content to the model (images.blockImages in its settings). */
+	blockImages?: boolean;
 	system?: string;
 	skills?: string[];
 	extensions?: string[];
@@ -2600,7 +2599,7 @@ function configListField(label: string, values: string[], placeholder: string): 
 	wrap.appendChild(area);
 	return {
 		wrap,
-		value: () => [...new Set(area.value.split('\n').map((entry) => entry.trim()).filter(Boolean))],
+		value: () => splitLines(area.value),
 	};
 }
 
@@ -2768,6 +2767,7 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 	const baseDeny = overrides.tools?.deny ?? template?.tools?.deny ?? [];
 	const baseSystem = overrides.system ?? '';
 	const baseInheritGlobal = overrides.inheritGlobal === true;
+	const baseBlockImages = overrides.blockImages === true;
 	const baseProject = layers.project.inherited;
 
 	// ── basics ──
@@ -2882,6 +2882,12 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 	modeSelect.onchange = () => void setApprovalMode(modeSelect.value as RuntimeMode);
 	modeField.appendChild(modeSelect);
 	behaviour.appendChild(modeField);
+	const blockImages = configToggle(
+		'Block images (never send image content to the model)',
+		baseBlockImages,
+		'Turn this on when the model does not accept images, or when the history already contains images that make every request fail.',
+	);
+	behaviour.appendChild(blockImages.row);
 	body.appendChild(behaviour);
 
 	// ── model / thinking ──
@@ -2954,6 +2960,7 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 		const patch: Record<string, unknown> = {};
 		if (inheritGlobal.input.checked !== baseInheritGlobal) patch.inheritGlobal = inheritGlobal.input.checked;
 		if (inheritProject.input.checked !== baseProject) patch.projectResources = inheritProject.input.checked ? 'inherit' : 'ignore';
+		if (blockImages.input.checked !== baseBlockImages) patch.blockImages = blockImages.input.checked;
 		// Only a selection that differs from what the bot already had becomes an
 		// override; comparison is order-insensitive, the payload keeps chip order.
 		const pickChanged = (picker: { chips: { get: () => string[] }; initial: string[] }): string[] | null => {
@@ -3186,7 +3193,9 @@ function renderTemplateForm(body: HTMLElement, catalog: Catalog, template: Templ
 	if (m.model?.thinking) thinkingSelect.value = m.model.thinking;
 
 	const modeSelect = el('select', 'bv-input');
-	for (const mode of ['supervised', 'auto-accept-edits', 'full-access']) modeSelect.appendChild(new Option(mode, mode));
+	// parent-supervised is a real mode the hub supports; auto-accept-edits was a dead
+	// option (normaliseMode folded it back to supervised, so picking it did nothing).
+	for (const mode of ['supervised', 'parent-supervised', 'full-access']) modeSelect.appendChild(new Option(mode, mode));
 	modeSelect.value = m.permissions?.runtimeMode || 'supervised';
 
 	const projectSelect = el('select', 'bv-input');

@@ -16,3 +16,16 @@ export function formatDuration(ms: number): string {
 	const hours = Math.floor(minutes / 60);
 	return `${hours}h ${String(minutes % 60).padStart(2, '0')}m`;
 }
+
+/**
+ * Textarea / CSV values into a clean list: trimmed, blanks dropped, duplicates
+ * removed (order kept). Shared so the template editor, the bot settings pickers and
+ * the manifest builder all agree on what a list is.
+ */
+export function splitLines(value: string): string[] {
+	return [...new Set(value.split('\n').map((entry) => entry.trim()).filter(Boolean))];
+}
+
+export function splitCommas(value: string): string[] {
+	return [...new Set(value.split(',').map((entry) => entry.trim()).filter(Boolean))];
+}

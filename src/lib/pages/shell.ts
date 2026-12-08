@@ -3,6 +3,7 @@ import type { TmuxWebTheme, TerminalTheme } from '../themes/types.js';
 import type { TerminalBufferConfig } from '../terminal-config.js';
 import { newSessionModalCSS, newSessionModalHTML, newSessionModalScript, reducedMotion } from '../shared-layout.js';
 import { icon } from '../icons.js';
+import { escapeHtml } from '../html.js';
 
 export type ShellConfig = {
 	theme: TmuxWebTheme;
@@ -15,9 +16,6 @@ export type ShellConfig = {
 	wsBase?: string;
 };
 
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 function focusRing(accent = 'var(--panel-accent)'): string {
 	return `box-shadow: 0 0 0 2px ${accent}; outline: none;`;

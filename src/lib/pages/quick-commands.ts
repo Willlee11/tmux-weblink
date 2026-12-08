@@ -9,10 +9,8 @@ import {
 	newSessionModalScript,
 } from '../shared-layout.js';
 import { icon } from '../icons.js';
+import { escapeHtml } from '../html.js';
 
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 function renderCommandCard(command: QuickCommandRecord): string {
 	return `<article class="quick-item" data-id="${escapeHtml(command.id)}">

@@ -2,10 +2,8 @@ import { cssVarsStyle } from '../theme.js';
 import { getThemeTemplates, THEME_TEMPLATE_IDS } from '../themes/index.js';
 import type { TmuxWebTheme } from '../themes/types.js';
 import type { TmuxWebSettings } from '../settings.js';
+import { escapeHtml } from '../html.js';
 
-function escapeHtml(s: string): string {
-	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
 
 
 // Shared <head> chrome + base CSS for the settings pages, matching the existing
