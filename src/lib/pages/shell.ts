@@ -783,6 +783,14 @@ export function renderShell(cfg: ShellConfig): string {
     color: var(--panel-bg); opacity: 1;
   }
   .settings-update-btn[hidden] { display: none; }
+  /* Failure detail without leaving the page: the last lines of the upgrade log. */
+  .settings-update-log {
+    margin: 6px 0 0; padding: 6px 8px; max-height: 180px; overflow: auto;
+    background: var(--page-bg); border: 1px solid var(--panel-border); border-radius: 8px;
+    font-family: var(--font-mono); font-size: 10.5px; line-height: 1.45;
+    color: var(--panel-muted); white-space: pre-wrap; word-break: break-word;
+  }
+  .settings-update-log[hidden] { display: none; }
   /* Thumb-sized target on touch screens, without changing the popover's rhythm. */
   @media (pointer: coarse) {
     .settings-update-btn { min-height: 44px; }
@@ -1859,6 +1867,7 @@ export function renderShell(cfg: ShellConfig): string {
       <button type="button" class="settings-update-btn" id="set-update-check">Check for updates</button>
       <button type="button" class="settings-update-btn primary" id="set-update-apply" hidden>Upgrade</button>
     </div>
+    <pre class="settings-update-log" id="set-update-log" hidden></pre>
   </div>
   <hr class="settings-divider" />
   <a href="/settings" class="settings-item" id="set-settings-link" style="cursor:pointer;color:inherit;text-decoration:none">

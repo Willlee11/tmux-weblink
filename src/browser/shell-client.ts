@@ -1507,6 +1507,26 @@ function viaSource(source?: string, proxy?: string): string {
 	return '';
 }
 
+/** Phase shown on the button right now: a click means "reload" once it is done. */
+let upgradePhase = 'idle';
+
+const updateLogEl = document.getElementById('set-update-log');
+
+function hideUpdateLog(): void {
+	if (!updateLogEl) return;
+	updateLogEl.hidden = true;
+	updateLogEl.textContent = '';
+}
+
+/** Show the tail of update.log in place, so a failure does not need an ssh session. */
+function showUpdateLog(tail: string | undefined): void {
+	if (!updateLogEl) return;
+	const text = (tail || '').trim();
+	updateLogEl.textContent = text || '(no log yet)';
+	updateLogEl.hidden = false;
+	updateLogEl.scrollTop = updateLogEl.scrollHeight;
+}
+
 function setUpdateNote(text: string, tone: '' | 'ok' | 'warn' | 'error' = ''): void {
 	if (!updateNote) return;
 	updateNote.textContent = text;
@@ -1516,6 +1536,8 @@ function setUpdateNote(text: string, tone: '' | 'ok' | 'warn' | 'error' = ''): v
 async function checkForUpdates(): Promise<void> {
 	if (!updateCheck) return;
 	updateCheck.disabled = true;
+	upgradePhase = 'idle';
+	hideUpdateLog();
 	if (updateApply) updateApply.hidden = true;
 	setUpdateNote('Checking the npm registry…');
 	try {
@@ -1573,15 +1595,20 @@ async function checkForUpdates(): Promise<void> {
 
 async function applyUpdate(): Promise<void> {
 	if (!updateApply) return;
-	// Linked installs only get here after the button was labelled as replacing the
-	// checkout; ask once more, because the local sources stop being used.
-	const linked = updateApply.dataset.linked === '1';
-	if (linked) {
-		const ok = confirm(
-			'This is a linked install (a symlink to a local checkout). Installing the published package will replace it, and your local source changes will stop being used. Continue?',
-		);
-		if (!ok) return;
+	// After a finished upgrade the same button reloads the page (the hub already runs
+	// the new version, this tab still has the old bundle).
+	if (upgradePhase === 'done') {
+		location.reload();
+		return;
 	}
+	// Installing restarts the hub either way, so both kinds ask first: a linked
+	// checkout is replaced on disk, a normal install cuts whatever is running.
+	const linked = updateApply.dataset.linked === '1';
+	const question = linked
+		? 'This is a linked install (a symlink to a local checkout). Installing the published package will replace it, and your local source changes will stop being used. The service restarts too, interrupting running sessions and bot turns. Continue?'
+		: 'The service will restart; running sessions and bot turns will be interrupted. Continue?';
+	if (!confirm(question)) return;
+	hideUpdateLog();
 	updateApply.disabled = true;
 	if (updateCheck) updateCheck.disabled = true;
 	setUpdateNote('Starting the upgrade…');
@@ -1628,6 +1655,8 @@ type UpdateStateView = {
 	state?: { phase?: string; from?: string; to?: string; error?: string; startedAt?: string; finishedAt?: string };
 	current?: string;
 	log?: string;
+	/** Last lines of the upgrade log, shown in place when an upgrade fails. */
+	logTail?: string;
 };
 
 let statusTimer = 0;
@@ -1683,6 +1712,7 @@ function paintUpgradeButton(view: UpdateStateView): void {
 	if (!updateApply) return;
 	const phase = view.state?.phase || 'idle';
 	const to = view.state?.to || '';
+	upgradePhase = phase;
 	const percent = Math.max(0, Math.min(100, upgradeProgress(view)));
 	lastProgress = percent;
 	updateApply.style.setProperty('--upgrade-progress', `${percent.toFixed(1)}%`);
@@ -1697,11 +1727,12 @@ function paintUpgradeButton(view: UpdateStateView): void {
 		updateApply.textContent = `Restarting…${elapsedLabel(view)}`;
 		updateApply.disabled = true;
 	} else if (phase === 'done') {
-		// Stays disabled: the new version is live, a refresh picks it up.
-		updateApply.textContent = `Upgraded${to ? ` to ${to}` : ''} ✓`;
-		updateApply.disabled = true;
+		// The new version runs on the hub, but this page is still the old bundle:
+		// offer the reload instead of leaving a dead "upgraded" button.
+		updateApply.textContent = `Reload to use ${to ? `v${to}` : 'the new version'}`;
+		updateApply.disabled = false;
 	} else if (phase === 'failed') {
-		updateApply.textContent = 'Upgrade failed — see update.log';
+		updateApply.textContent = 'Retry upgrade';
 		updateApply.disabled = false;
 	}
 }
@@ -1724,12 +1755,14 @@ function renderUpdateState(view: UpdateStateView): boolean {
 		return true;
 	}
 	if (phase === 'done') {
-		setUpdateNote(`Upgraded${to ? ` to ${to}` : ''} ✓`, 'ok');
+		setUpdateNote(`Upgraded${to ? ` to ${to}` : ''} ✓ — reload the page to use the new version.`, 'ok');
+		hideUpdateLog();
 		if (updateCheck) updateCheck.disabled = false;
 		return false;
 	}
 	if (phase === 'failed') {
-		setUpdateNote(`Upgrade failed: ${view.state?.error || 'unknown error'}. See ${log || 'the update log'}`, 'error');
+		setUpdateNote(`Upgrade failed: ${view.state?.error || 'unknown error'}`, 'error');
+		showUpdateLog(view.logTail);
 		// The button is clickable again (red) so the upgrade can be retried.
 		if (updateCheck) updateCheck.disabled = false;
 		return false;

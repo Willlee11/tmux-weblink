@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { BotManager, PromptImage } from './manager.js';
 import type { BotInstance } from './types.js';
 import { exportBots, importBots, type BotsBundle } from './transfer.js';
-import { checkUpdate, currentVersion, readUpdateState, startSelfUpdate, updateLogFile } from '../update.js';
+import { checkUpdate, currentVersion, readUpdateLogTail, readUpdateState, startSelfUpdate, updateLogFile } from '../update.js';
 
 type Guard = () => MiddlewareHandler;
 
@@ -61,7 +61,13 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 
 	// Progress of a running upgrade: the page polls this while the service restarts.
 	app.get('/api/system/update/status', userOnly(), (c) =>
-		c.json({ state: readUpdateState(), current: currentVersion(), log: updateLogFile() }),
+		c.json({
+			state: readUpdateState(),
+			current: currentVersion(),
+			log: updateLogFile(),
+			// Shown in the popover when an upgrade fails, so nobody has to ssh in.
+			logTail: readUpdateLogTail(),
+		}),
 	);
 
 	app.post('/api/system/update', userOnly(), async (c) => {

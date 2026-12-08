@@ -86,6 +86,21 @@ export function updateLogFile(): string {
 	return path.join(getDataRoot(), 'update.log');
 }
 
+/**
+ * The last lines of the upgrade log, for the failure view: enough to see why npm
+ * refused without ssh-ing into the box. Capped so a runaway log cannot fill the page.
+ */
+export function readUpdateLogTail(maxLines = 20, maxChars = 4000): string {
+	let text: string;
+	try {
+		text = readFileSync(updateLogFile(), 'utf8');
+	} catch {
+		return '';
+	}
+	const tail = text.trimEnd().split('\n').slice(-maxLines).join('\n');
+	return tail.length > maxChars ? tail.slice(-maxChars) : tail;
+}
+
 function readStateFile(): UpdateState {
 	try {
 		const raw = JSON.parse(readFileSync(stateFile(), 'utf8')) as UpdateState;
