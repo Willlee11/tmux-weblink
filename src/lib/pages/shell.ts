@@ -30,6 +30,18 @@ export function renderShell(cfg: ShellConfig): string {
 	// ram fetched client-side
 
 	const shellCSS = `
+  /* Stacking order, highest last. Keep a new layer inside this list instead of picking
+     a number that happens to look right:
+       5-8     chrome inside the bots view (transcript overlay, jump button, menus)
+       149-150 sidebar drawer and its rail
+       170     in-page menu sheets (bots "..." and mode pickers)
+       200     fixed header
+       300     git diff popover + process panel
+       400-500 settings popover and its backdrop
+       450     modal dialogs (bots modal): above the header and the drawer, below the
+               app popovers opened from the header
+       550-600 session edit popover + backdrop
+   */
   *, *::before, *::after { box-sizing: border-box; }
   html, body {
     background: var(--page-bg); color: var(--page-fg);
@@ -73,8 +85,8 @@ export function renderShell(cfg: ShellConfig): string {
   }
   #header-git:hover { color: var(--panel-accent); }
   #header-git .branch { color: var(--panel-accent); font-weight: 500; }
-  #header-git .diff-add { color: #22c55e; }
-  #header-git .diff-del { color: #ef4444; }
+  #header-git .diff-add { color: var(--panel-success); }
+  #header-git .diff-del { color: var(--panel-danger); }
   #header-git .sep { margin: 0 3px; color: var(--panel-muted); opacity: 0.4; }
   .header-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
   #header-ram {
@@ -189,7 +201,7 @@ export function renderShell(cfg: ShellConfig): string {
   .session-item.session-tombstone:hover { background: transparent; }
   .tombstone-label { opacity: 0.8; }
   .session-item.working svg { color: #f5a623; }
-  .session-item.just-done svg { color: #3fb950; }
+  .session-item.just-done svg { color: var(--panel-success); }
   .session-item .meta { margin-left: auto; }
   .new-session-sidebar-btn {
     display: flex; align-items: center; gap: 8px;
@@ -217,7 +229,7 @@ export function renderShell(cfg: ShellConfig): string {
   .file-tree-item.file { color: var(--panel-muted); }
   .file-tree-item .file-icon { flex-shrink: 0; }
   .file-tree-empty { font-size: var(--text-xs); color: var(--panel-muted); padding: 12px; text-align: center; }
-  .file-tree-error { font-size: var(--text-xs); color: #b91c1c; padding: 12px; }
+  .file-tree-error { font-size: var(--text-xs); color: color-mix(in srgb, var(--panel-danger) 88%, #000); padding: 12px; }
   .file-tree-info { font-size: var(--text-xs); color: var(--panel-muted); padding: 12px; line-height: 1.5; }
   .file-tree-info code { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); padding: 2px 6px; border-radius: 4px; }
 
@@ -383,7 +395,7 @@ export function renderShell(cfg: ShellConfig): string {
   /* The shield glyph carries the mode: plain = supervised, arrow = delegated,
      exclamation = everyone runs unattended. */
   .bv-mode-btn[data-mode="parent-supervised"] { color: var(--panel-accent); }
-  .bv-mode-btn[data-mode="full-access"] { color: #e0a23c; border-color: color-mix(in srgb, #e0a23c 45%, var(--panel-border)); }
+  .bv-mode-btn[data-mode="full-access"] { color: var(--panel-warn); border-color: color-mix(in srgb, var(--panel-warn) 45%, var(--panel-border)); }
   /* One menu component for every "pick an action" surface: the bots mode picker,
      the bots overflow sheet and the sidebar's add button (see browser/menu.ts).
      z-index 170 keeps a sheet above the sidebar drawer (150) on a phone. */
@@ -413,7 +425,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-menu-text span { font-size: 11px; color: var(--panel-muted); line-height: 1.45; }
   .bv-menu-check { color: var(--panel-accent); visibility: hidden; padding-top: 2px; }
   .bv-menu-item.active .bv-menu-check { visibility: visible; }
-  .bv-menu-item.danger { color: var(--panel-danger, #e5534b); }
+  .bv-menu-item.danger { color: var(--panel-danger); }
   .bv-menu-item.danger .bv-menu-icon { color: inherit; }
   .bv-menu-sep { height: 1px; margin: 2px 4px; background: var(--panel-border); }
   /* Action rows have a single line of text: centre them in the row. */
@@ -443,11 +455,11 @@ export function renderShell(cfg: ShellConfig): string {
     font-family: var(--font-mono); cursor: pointer;
   }
   .sidebar-git:hover .git-diff-stats { color: var(--page-fg); }
-  .git-diff-stats .add { color: #22c55e; }
-  .git-diff-stats .del { color: #ef4444; }
+  .git-diff-stats .add { color: var(--panel-success); }
+  .git-diff-stats .del { color: var(--panel-danger); }
   .file-tree-item.git-mod { border-left: 3px solid #eab308; padding-left: 7px; }
-  .file-tree-item.git-add { border-left: 3px solid #22c55e; padding-left: 7px; }
-  .file-tree-item.git-del { border-left: 3px solid #ef4444; padding-left: 7px; }
+  .file-tree-item.git-add { border-left: 3px solid var(--panel-success); padding-left: 7px; }
+  .file-tree-item.git-del { border-left: 3px solid var(--panel-danger); padding-left: 7px; }
   .file-tree-item.git-untracked { border-left: 3px solid var(--panel-muted); padding-left: 7px; opacity: 0.75; }
   .git-file-status {
     display: inline-flex; align-items: center; justify-content: center;
@@ -456,8 +468,8 @@ export function renderShell(cfg: ShellConfig): string {
     margin-right: 2px;
   }
   .git-file-status.M { background: #eab30822; color: #eab308; }
-  .git-file-status.A { background: #22c55e22; color: #22c55e; }
-  .git-file-status.D { background: #ef444422; color: #ef4444; }
+  .git-file-status.A { background: color-mix(in srgb, var(--panel-success) 13%, transparent); color: var(--panel-success); }
+  .git-file-status.D { background: color-mix(in srgb, var(--panel-danger) 13%, transparent); color: var(--panel-danger); }
   .git-file-status.\? { background: var(--panel-muted); color: var(--page-bg); }
   .git-file-status.R { background: #3b82f622; color: #3b82f6; }
   .git-loading {
@@ -480,8 +492,8 @@ export function renderShell(cfg: ShellConfig): string {
     display: flex; white-space: pre; min-height: 20px;
     padding: 0 16px;
   }
-  .gd-content .diff-line.add { background: #22c55e0d; color: #22c55e; }
-  .gd-content .diff-line.del { background: #ef44440d; color: #ef4444; }
+  .gd-content .diff-line.add { background: color-mix(in srgb, var(--panel-success) 5%, transparent); color: var(--panel-success); }
+  .gd-content .diff-line.del { background: color-mix(in srgb, var(--panel-danger) 5%, transparent); color: var(--panel-danger); }
   .gd-content .diff-line.hunk { color: #3b82f6; }
   .gd-content .diff-line.header { color: var(--panel-muted); font-weight: 500; }
   .gd-content .diff-line .ln-no {
@@ -517,8 +529,8 @@ export function renderShell(cfg: ShellConfig): string {
   .git-popover-item .file-path {
     flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  .git-popover-item .file-add { color: #22c55e; flex-shrink: 0; width: 36px; text-align: right; }
-  .git-popover-item .file-del { color: #ef4444; flex-shrink: 0; width: 36px; text-align: right; }
+  .git-popover-item .file-add { color: var(--panel-success); flex-shrink: 0; width: 36px; text-align: right; }
+  .git-popover-item .file-del { color: var(--panel-danger); flex-shrink: 0; width: 36px; text-align: right; }
   .git-popover-footer {
     padding: 6px 12px 6px; border-top: 1px solid var(--panel-border);
   }
@@ -559,8 +571,8 @@ export function renderShell(cfg: ShellConfig): string {
     padding: 0 12px;
   }
   .git-diff-view .diff-line.ln { background: var(--page-bg); }
-  .git-diff-view .diff-line.add { background: #22c55e12; color: #22c55e; }
-  .git-diff-view .diff-line.del { background: #ef444412; color: #ef4444; }
+  .git-diff-view .diff-line.add { background: color-mix(in srgb, var(--panel-success) 7%, transparent); color: var(--panel-success); }
+  .git-diff-view .diff-line.del { background: color-mix(in srgb, var(--panel-danger) 7%, transparent); color: var(--panel-danger); }
   .git-diff-view .diff-line.header { color: var(--panel-muted); font-weight: 500; }
   .git-diff-view .diff-line.hunk { color: #3b82f6; }
   .git-diff-view .diff-line .ln-no {
@@ -614,7 +626,7 @@ export function renderShell(cfg: ShellConfig): string {
     background: none; border: none; color: var(--panel-muted);
     cursor: pointer; padding: 2px 6px; border-radius: 4px; font-size: 13px; flex-shrink: 0;
   }
-  #process-panel .proc-kill:hover { color: #ef4444; background: color-mix(in srgb, #ef4444 10%, transparent); }
+  #process-panel .proc-kill:hover { color: var(--panel-danger); background: color-mix(in srgb, var(--panel-danger) 10%, transparent); }
   #process-panel .proc-empty { padding: 24px; text-align: center; color: var(--panel-muted); }
 
   @media (max-width: 600px) {
@@ -686,7 +698,7 @@ export function renderShell(cfg: ShellConfig): string {
   .btn:focus-visible { ${focusRing()} }
   .btn.primary { background: var(--panel-accent); border-color: var(--panel-accent); color: var(--panel-accent-on); font-weight: 500; }
   .btn.primary:hover { opacity: 0.9; }
-  .btn.danger { color: #b91c1c; border-color: color-mix(in srgb, #b91c1c 30%, transparent); }
+  .btn.danger { color: color-mix(in srgb, var(--panel-danger) 88%, #000); border-color: color-mix(in srgb, var(--panel-danger) 30%, transparent); }
   .btn svg { width: 16px; height: 16px; fill: currentColor; }
 
   /* ── Settings popover ── */
@@ -737,8 +749,8 @@ export function renderShell(cfg: ShellConfig): string {
   .settings-update-version { font-family: var(--font-mono); text-transform: none; }
   .settings-update-note { margin: 4px 0 6px; font-size: var(--text-xs); line-height: 1.5; color: var(--panel-muted); }
   .settings-update-note.ok { color: var(--panel-success); }
-  .settings-update-note.warn { color: #e0a23c; }
-  .settings-update-note.error { color: var(--panel-danger, #e5534b); }
+  .settings-update-note.warn { color: var(--panel-warn); }
+  .settings-update-note.error { color: var(--panel-danger); }
   .settings-update-actions { display: flex; gap: 6px; }
   .settings-update-btn {
     flex: 1 1 auto; padding: 7px 10px; border-radius: 8px;
@@ -765,12 +777,12 @@ export function renderShell(cfg: ShellConfig): string {
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   }
   .settings-update-btn.primary.done {
-    background: var(--panel-success); border-color: var(--panel-success); color: #14210f;
+    background: var(--panel-success); border-color: var(--panel-success); color: var(--panel-bg);
     opacity: 1; cursor: default;
   }
   .settings-update-btn.primary.failed {
-    background: var(--panel-danger, #e5534b); border-color: var(--panel-danger, #e5534b);
-    color: #fff; opacity: 1;
+    background: var(--panel-danger); border-color: var(--panel-danger);
+    color: var(--panel-bg); opacity: 1;
   }
   .settings-update-btn[hidden] { display: none; }
   /* Thumb-sized target on touch screens, without changing the popover's rhythm. */
@@ -821,9 +833,9 @@ export function renderShell(cfg: ShellConfig): string {
   }
   .status-dot {
     width: 8px; height: 8px; border-radius: 50%;
-    background: #b91c1c; flex-shrink: 0;
+    background: var(--panel-danger); flex-shrink: 0;
   }
-  .status-dot.connected { background: #16a34a; }
+  .status-dot.connected { background: var(--panel-success); }
 
   /* ── Terminal container ── */
   #terminal-container {
@@ -934,7 +946,7 @@ export function renderShell(cfg: ShellConfig): string {
   .mobile-keys .mk-input textarea::placeholder { color: var(--panel-muted); opacity: 0.6; }
   .mobile-keys .mk-input button {
     min-width: 44px; padding: 0 12px;
-    border: none; color: white;
+    border: none; color: var(--panel-bg);
     background: var(--panel-success);
     border-radius: 8px; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
@@ -952,7 +964,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bots-section { border-top: 1px solid var(--panel-border); margin-top: 8px; padding-top: 6px; }
   .bots-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 10px 4px; }
   .bots-title { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--panel-muted); display: inline-flex; align-items: center; gap: 6px; }
-  .bots-badge { background: #e0a23c; color: #1b1b1b; border-radius: 9px; padding: 0 6px; font-size: 10px; line-height: 15px; }
+  .bots-badge { background: var(--panel-warn); color: var(--panel-bg); border-radius: 9px; padding: 0 6px; font-size: 10px; line-height: 15px; font-weight: 600; }
   .bots-head-actions { display: inline-flex; gap: 4px; }
   .bots-icon-btn { background: transparent; border: 1px solid var(--panel-border); color: var(--panel-muted); border-radius: 6px; width: 22px; height: 22px; line-height: 1; cursor: pointer; font-size: 13px; }
   .bots-icon-btn:hover { color: var(--panel-accent); border-color: var(--panel-accent); }
@@ -998,7 +1010,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-inbox-badge {
     position: absolute; top: -5px; right: -5px;
     min-width: 15px; height: 15px; padding: 0 3px;
-    border-radius: 999px; background: #e0a23c; color: #1b1b1b;
+    border-radius: 999px; background: var(--panel-warn); color: var(--panel-bg); font-weight: 600;
     font-family: var(--font-sans); font-size: 9.5px; font-weight: 600;
     line-height: 15px; text-align: center;
     box-shadow: 0 0 0 2px var(--page-bg);
@@ -1037,15 +1049,15 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-child:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-child-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
-  .bv-child.needs { border-color: color-mix(in srgb, #e0a23c 55%, var(--panel-border)); }
+  .bv-child.needs { border-color: color-mix(in srgb, var(--panel-warn) 55%, var(--panel-border)); }
   .bv-children-needs {
     flex: 0 0 auto;
     padding: 2px 9px; border-radius: 999px; cursor: pointer;
-    border: 1px solid color-mix(in srgb, #e0a23c 55%, transparent);
-    background: color-mix(in srgb, #e0a23c 12%, transparent);
-    color: #e0a23c; font: inherit; font-size: 11px; touch-action: manipulation;
+    border: 1px solid color-mix(in srgb, var(--panel-warn) 55%, transparent);
+    background: color-mix(in srgb, var(--panel-warn) 12%, transparent);
+    color: var(--panel-warn); font: inherit; font-size: 11px; touch-action: manipulation;
   }
-  .bv-children-needs:hover { background: color-mix(in srgb, #e0a23c 20%, transparent); }
+  .bv-children-needs:hover { background: color-mix(in srgb, var(--panel-warn) 20%, transparent); }
   @media (pointer: coarse) { .bv-child { min-height: 32px; } }
 
   .bots-messages {
@@ -1152,6 +1164,14 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-code .tok-add { color: #4ade80; }
   .bv-code .tok-del { color: #f87171; }
   .bv-code .tok-meta { color: var(--panel-accent); }
+  /* Light panels need their own palette: the defaults above are tuned for dark code
+     blocks. Contrast on the light code background is 4.8-7.0:1. */
+  html[data-theme="warm-clay"] .bv-code .tok-kw { color: #7c3aed; }
+  html[data-theme="warm-clay"] .bv-code .tok-str { color: #0f766e; }
+  html[data-theme="warm-clay"] .bv-code .tok-num { color: #9a3412; }
+  html[data-theme="warm-clay"] .bv-code .tok-key { color: #1d4ed8; }
+  html[data-theme="warm-clay"] .bv-code .tok-add { color: #15803d; }
+  html[data-theme="warm-clay"] .bv-code .tok-del { color: #b91c1c; }
   .bv-code code {
     font-family: var(--font-mono); font-size: 11.5px; line-height: 1.5;
     background: none; border: none; padding: 0; white-space: pre;
@@ -1161,7 +1181,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tool > summary { padding: 6px 10px; cursor: pointer; display: flex; gap: 8px; align-items: center; }
   .bv-tool-name { color: var(--panel-accent); }
   .bv-tool-phase { color: var(--panel-muted); font-size: 10px; }
-  .bv-tool-error { color: var(--panel-danger, #e5534b); font-size: 10px; }
+  .bv-tool-error { color: var(--panel-danger); font-size: 10px; }
   .bv-tool-meta {
     margin-left: auto; color: var(--panel-muted); font-size: 10px;
     font-variant-numeric: tabular-nums; /* the live counter must not jitter */
@@ -1186,12 +1206,12 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-output { color: var(--page-fg); }
 
   .bv-approval {
-    border: 1px solid color-mix(in srgb, #e0a23c 55%, var(--panel-border));
+    border: 1px solid color-mix(in srgb, var(--panel-warn) 55%, var(--panel-border));
     border-radius: 12px; padding: 12px;
-    background: color-mix(in srgb, #e0a23c 7%, transparent);
+    background: color-mix(in srgb, var(--panel-warn) 7%, transparent);
     display: flex; flex-direction: column; gap: 9px;
   }
-  .bv-approval-tag { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: #e0a23c; }
+  .bv-approval-tag { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--panel-warn); }
   .bv-approval-title { font-size: 13px; font-weight: 600; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
   .bv-approval-detail {
     margin: 0; padding: 8px 10px; max-height: 160px; overflow: auto;
@@ -1207,8 +1227,8 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-reason::placeholder { color: var(--panel-muted); opacity: 0.6; }
 
   .bv-notice { font-size: 11.5px; color: var(--panel-muted); }
-  .bv-notice-warn { color: #e0a23c; }
-  .bv-notice-error { color: var(--panel-danger, #e5534b); }
+  .bv-notice-warn { color: var(--panel-warn); }
+  .bv-notice-error { color: var(--panel-danger); }
 
   /* Same look and metrics as the terminal's mobile input row (.mk-input). */
   .bots-composer-wrap { position: relative; flex-shrink: 0; border-top: 1px solid var(--panel-border); background: var(--panel-bg); }
@@ -1216,13 +1236,13 @@ export function renderShell(cfg: ShellConfig): string {
   /* Pi's pending queue (steering / follow-up) sits above the field. */
   .bv-queue {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 6px 12px; font-size: 11.5px; color: #e0a23c;
-    background: color-mix(in srgb, #e0a23c 10%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, #e0a23c 30%, transparent);
+    padding: 6px 12px; font-size: 11.5px; color: var(--panel-warn);
+    background: color-mix(in srgb, var(--panel-warn) 10%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--panel-warn) 30%, transparent);
   }
   .bv-queue[hidden] { display: none; }
   .bv-queue-clear {
-    background: none; border: 1px solid color-mix(in srgb, #e0a23c 45%, transparent);
+    background: none; border: 1px solid color-mix(in srgb, var(--panel-warn) 45%, transparent);
     color: inherit; border-radius: 6px; font: inherit; font-size: 11px;
     padding: 2px 8px; min-height: 28px; cursor: pointer; touch-action: manipulation;
   }
@@ -1266,7 +1286,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-suggest-detail { font-size: 11px; color: var(--panel-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-composer-error {
     padding: 6px 10px; font-size: 11.5px; line-height: 1.45; word-break: break-word;
-    color: var(--panel-danger, #e5534b);
+    color: var(--panel-danger);
   }
   .bv-composer-error[hidden] { display: none; }
   /* Throughput strip under the field: live rate, turn summary, context usage. */
@@ -1314,8 +1334,8 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-tele-ctx[hidden] { display: none; }
   /* Near the context limit: colour it (never block sending) and hint that it is
      clickable, because compacting is the way out. */
-  .bv-tele-ctx.warn { color: #e0a23c; font-weight: 600; }
-  .bv-tele-ctx.danger { color: var(--panel-danger, #e5534b); font-weight: 600; }
+  .bv-tele-ctx.warn { color: var(--panel-warn); font-weight: 600; }
+  .bv-tele-ctx.danger { color: var(--panel-danger); font-weight: 600; }
   .bv-tele-ctx-action { cursor: pointer; border-radius: 4px; }
   .bv-tele-ctx-action:hover { text-decoration: underline; color: var(--panel-accent); }
   .bv-tele-ctx-action:focus-visible { outline: 1px solid var(--panel-accent); outline-offset: 1px; }
@@ -1336,14 +1356,16 @@ export function renderShell(cfg: ShellConfig): string {
   /* Same muted placeholder as the terminal's mobile input row. */
   .bots-composer textarea::placeholder { color: var(--panel-muted); opacity: 0.6; }
   .bots-composer .btn.primary {
-    min-width: 44px; padding: 0 12px; border: none; color: white;
+    min-width: 44px; padding: 0 12px; border: none; color: var(--panel-bg);
     background: var(--panel-success); border-radius: 8px; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
   .bots-composer .btn.primary:hover { filter: brightness(1.15); }
   .bots-composer .btn.primary:active { filter: brightness(0.85); }
 
-  .bots-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; z-index: 40; }
+  /* 450: covers the header (200) and the phone sidebar drawer (150); it used to sit at
+     40 and was painted under both. */
+  .bots-modal { position: fixed; inset: 0; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; z-index: 450; }
   .bots-modal[hidden] { display: none; }
   .bots-modal-card { background: var(--panel-bg); border: 1px solid var(--panel-border); border-radius: 12px; width: min(760px, 94vw); max-height: 86vh; display: flex; flex-direction: column; }
   .bots-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--panel-border); font-size: 13px; }
@@ -1404,7 +1426,7 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-config-row { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
   .bv-config-status { font-size: 11px; }
   .bv-config-status.ok { color: var(--panel-success); }
-  .bv-config-status.warn { color: #e0a23c; }
+  .bv-config-status.warn { color: var(--panel-warn); }
   .bv-config-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
   .bv-template-list { display: flex; flex-direction: column; gap: 6px; }
   .bv-template-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--panel-border); border-radius: 8px; }
@@ -1505,15 +1527,15 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-child:hover { border-color: var(--panel-accent); color: var(--panel-accent); }
   .bv-child-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .bv-child-dot { width: 6px; height: 6px; border-radius: 50%; flex: 0 0 auto; }
-  .bv-child.needs { border-color: color-mix(in srgb, #e0a23c 55%, var(--panel-border)); }
+  .bv-child.needs { border-color: color-mix(in srgb, var(--panel-warn) 55%, var(--panel-border)); }
   .bv-children-needs {
     flex: 0 0 auto;
     padding: 2px 9px; border-radius: 999px; cursor: pointer;
-    border: 1px solid color-mix(in srgb, #e0a23c 55%, transparent);
-    background: color-mix(in srgb, #e0a23c 12%, transparent);
-    color: #e0a23c; font: inherit; font-size: 11px; touch-action: manipulation;
+    border: 1px solid color-mix(in srgb, var(--panel-warn) 55%, transparent);
+    background: color-mix(in srgb, var(--panel-warn) 12%, transparent);
+    color: var(--panel-warn); font: inherit; font-size: 11px; touch-action: manipulation;
   }
-  .bv-children-needs:hover { background: color-mix(in srgb, #e0a23c 20%, transparent); }
+  .bv-children-needs:hover { background: color-mix(in srgb, var(--panel-warn) 20%, transparent); }
   @media (pointer: coarse) { .bv-child { min-height: 32px; } }
 
   .bots-messages { padding: 10px; }
@@ -1600,7 +1622,7 @@ export function renderShell(cfg: ShellConfig): string {
 	}).replace(/</g, '\\u003c');
 
 	return /* html */ `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="${theme.template}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -1740,7 +1762,7 @@ export function renderShell(cfg: ShellConfig): string {
   <button class="settings-item" id="set-bot-inbox">
     <span class="settings-item-icon">${icon('inbox', 'width="13" height="13"')}</span>
     <span>Needs you</span>
-    <span id="bots-inbox-badge" style="display:none;background:#e0a23c;color:#1b1b1b;border-radius:9px;padding:0 6px;font-size:10px;line-height:15px"></span>
+    <span id="bots-inbox-badge" style="display:none;background:var(--panel-warn);color:#1b1b1b;border-radius:9px;padding:0 6px;font-size:10px;line-height:15px"></span>
   </button>
   <hr class="settings-divider" />
   <div class="settings-update">

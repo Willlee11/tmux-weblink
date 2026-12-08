@@ -8,10 +8,15 @@ export const ghosttyTheme: TmuxWebTheme = {
 		pageFg: '#a9b1d6',
 		panelBg: '#1f2335',
 		panelBorder: '#292e42',
-		panelMuted: '#565f89',
+		// Was #565f89 (2.5 on this panel); now AA for small text.
+		panelMuted: '#7f89b3',
 		panelAccent: '#7aa2f7',
 		panelAccentOn: '#1a1b26',
 		panelSuccess: '#9ece6a',
+		// AA on this dark panel: danger 6.6/5.6/5.5, warn 8.1/7.0/6.8, done 7.9/6.8/6.6.
+		panelDanger: '#f87171',
+		panelWarn: '#e0a23c',
+		panelDone: '#d7a06a',
 		terminalBg: '#1a1b26',
 		headerGradient:
 			'linear-gradient(180deg, rgba(31, 35, 53, 0.98), rgba(26, 27, 38, 0.98))',

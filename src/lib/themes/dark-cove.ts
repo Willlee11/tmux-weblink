@@ -12,6 +12,10 @@ export const darkCoveTheme: TmuxWebTheme = {
 		panelAccent: '#7aa2f7',
 		panelAccentOn: '#15181d',
 		panelSuccess: '#73daca',
+		// AA on this dark panel: danger 6.6/5.6/5.5, warn 8.1/7.0/6.8, done 7.9/6.8/6.6.
+		panelDanger: '#f87171',
+		panelWarn: '#e0a23c',
+		panelDone: '#d7a06a',
 		terminalBg: '#15181d',
 		headerGradient: 'linear-gradient(180deg, rgba(34, 38, 45, 0.98), rgba(26, 29, 35, 0.98))',
 	},

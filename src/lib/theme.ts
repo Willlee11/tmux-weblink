@@ -13,6 +13,11 @@ export function cssVarsStyle(shell: ShellTheme = vscodeTheme.shell): string {
     --panel-accent: ${shell.panelAccent};
     --panel-accent-on: ${shell.panelAccentOn};
     --panel-success: ${shell.panelSuccess};
+    /* Semantic colours. Every theme overrides these; the fallbacks only matter for a
+       theme that predates them, and stay AA-readable on a light panel. */
+    --panel-danger: ${shell.panelDanger ?? '#b91c1c'};
+    --panel-warn: ${shell.panelWarn ?? '#8a5a00'};
+    --panel-done: ${shell.panelDone ?? '#a16207'};
     --terminal-bg: ${shell.terminalBg};
     --header-gradient: ${shell.headerGradient ?? 'none'};
 

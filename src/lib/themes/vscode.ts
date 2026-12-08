@@ -12,6 +12,10 @@ export const vscodeTheme: TmuxWebTheme = {
 		panelAccent: '#7dd3fc',
 		panelAccentOn: '#0d1117',
 		panelSuccess: '#73c991',
+		// AA on this dark panel: danger 6.6/5.6/5.5, warn 8.1/7.0/6.8, done 7.9/6.8/6.6.
+		panelDanger: '#f87171',
+		panelWarn: '#e0a23c',
+		panelDone: '#d7a06a',
 		terminalBg: '#1e1e1e',
 		headerGradient:
 			'linear-gradient(180deg, rgba(19, 28, 36, 0.98), rgba(13, 18, 24, 0.98))',

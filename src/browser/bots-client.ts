@@ -82,6 +82,7 @@ import { icon, type IconName } from '../lib/icons.js';
 import { createMarkdownRenderer } from './markdown.js';
 import { formatDuration } from './format.js';
 import { clearLastView, saveLastView } from './last-view.js';
+import { botStatusColor } from './status-colors.js';
 
 /** Assistant and user messages are markdown; tool output stays preformatted. */
 const renderMarkdown = createMarkdownRenderer(document);
@@ -218,15 +219,6 @@ function markBotSeen(id: string, updatedAt?: string): void {
 	} catch {
 		/* private mode / quota: the row just keeps its "unread" colour */
 	}
-}
-
-function statusColor(status: string): string {
-	if (status === 'running') return 'var(--panel-success)';
-	if (status === 'waiting_approval' || status === 'waiting_input') return '#e0a23c';
-	if (status === 'failed') return 'var(--panel-danger, #e5534b)';
-	if (status === 'completed') return 'var(--panel-accent)';
-	if (status === 'cancelled') return 'var(--panel-muted)';
-	return 'var(--panel-muted)';
 }
 
 /**
@@ -432,12 +424,13 @@ function parseWindowTokens(label: string): number {
 }
 
 /** Clicking the context figure compacts the conversation on demand. */
-let compacting = false;
+// Per bot: each one has its own runtime, so two compactions can run side by side.
+const compactingBots = new Set<string>();
 
 async function compactContext(): Promise<void> {
 	const id = state.activeId;
-	if (!id || compacting) return;
-	compacting = true;
+	if (!id || compactingBots.has(id)) return;
+	compactingBots.add(id);
 	const ctx = document.querySelector('.bv-tele-ctx') as HTMLElement | null;
 	const previous = ctx?.textContent ?? '';
 	if (ctx) ctx.textContent = 'compacting…';
@@ -457,7 +450,7 @@ async function compactContext(): Promise<void> {
 		if (ctx) ctx.textContent = previous;
 		setComposerError(error instanceof Error ? error.message : String(error));
 	} finally {
-		compacting = false;
+		compactingBots.delete(id);
 		renderTelemetry();
 	}
 }
@@ -680,7 +673,7 @@ function renderChildren(): void {
 		// The CSS breathes the dot of a working sub-bot, so it needs the status here.
 		row.dataset.status = kid.status;
 		row.title = `${kid.title} · ${kid.status}${kidNeeds > 0 ? ` · ${kidNeeds} waiting for approval` : ''}`;
-		row.innerHTML = `<span class="bv-child-dot" style="background:${statusColor(kid.status)}"></span><span class="bv-child-name">${escapeHtml(kid.title)}</span>`;
+		row.innerHTML = `<span class="bv-child-dot" style="background:${botStatusColor(kid.status)}"></span><span class="bv-child-name">${escapeHtml(kid.title)}</span>`;
 		row.onclick = () => void openBot(kid.id);
 		strip.appendChild(row);
 	}
@@ -1460,6 +1453,9 @@ function closeBot(): void {
 		state.eventsAll.delete(state.activeId);
 		state.eventsDone.delete(state.activeId);
 	}
+	// A compaction started for this bot keeps running server-side; its marker is
+	// dropped so a later visit is not blocked by a stale entry.
+	if (state.activeId) compactingBots.delete(state.activeId);
 	state.activeId = null;
 	renderedItems = [];
 	loadingEarlier = false;
@@ -1680,7 +1676,7 @@ function updateHeader(): void {
 		const label = STATUS_SHORT[bot.status] ?? bot.status.replace(/_/g, ' ');
 		status.textContent = parent ? `↑ ${label}` : label;
 		status.dataset.status = bot.status;
-		status.style.color = statusColor(bot.status);
+		status.style.color = botStatusColor(bot.status);
 		status.classList.toggle('bv-status-link', Boolean(bot.parentBotId));
 		if (bot.parentBotId) {
 			const parentTitle = parent?.title ?? bot.parentBotId;
@@ -1711,7 +1707,7 @@ function updateHeader(): void {
 		const label = allowAll.querySelector('.bv-menu-text b');
 		if (label) label.textContent = `Allow all (${pending})`;
 	}
-	if (dot) dot.style.background = statusColor(bot.status);
+	if (dot) dot.style.background = botStatusColor(bot.status);
 }
 
 /** Short enough to sit in a pill next to the title on a phone. */

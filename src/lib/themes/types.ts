@@ -9,6 +9,10 @@ export type ShellTheme = {
 	panelAccent: string;
 	panelAccentOn: string;
 	panelSuccess: string;
+	/** Error / warning / finished colours; all default to AA-readable values. */
+	panelDanger?: string;
+	panelWarn?: string;
+	panelDone?: string;
 	terminalBg: string;
 	headerGradient?: string;
 };

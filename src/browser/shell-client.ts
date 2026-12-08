@@ -3,6 +3,7 @@ import { initBots, openNewBotForPath } from './bots-client.js';
 import { icon } from '../lib/icons.js';
 import { toggleOverlayMenu } from './menu.js';
 import { clearLastView, readLastView, saveLastView } from './last-view.js';
+import { botStatusColor as botStatusColorFromStatus } from './status-colors.js';
 
 declare global {
 	interface Window {
@@ -216,26 +217,17 @@ function botSeenAt(id: string): number {
 	}
 }
 
-const BOT_STATUS_COLOR: Record<string, string> = {
-	running: 'var(--panel-success)',
-	waiting_approval: '#e0a23c',
-	waiting_input: '#e0a23c',
-	queued: 'var(--panel-accent)',
-	starting: 'var(--panel-accent)',
-	failed: 'var(--panel-danger, #e5534b)',
-};
-
 /**
- * A finished bot is worth a glance: brown (the same accent the chat uses for
- * "completed") until the user opens it, grey afterwards. Everything else keeps the
- * plain status colour, so a running bot stays green.
+ * A finished bot is worth a glance: its warm "done" colour until the user opens it,
+ * grey afterwards. Every other status comes from the shared mapping, so the row and
+ * the chat header never disagree.
  */
 function botStatusColor(bot: SidebarBot): string {
 	if (bot.status === 'completed') {
 		const updated = bot.updatedAt ? Date.parse(bot.updatedAt) : NaN;
-		return Number.isFinite(updated) && updated <= botSeenAt(bot.id) ? 'var(--panel-muted)' : 'var(--panel-accent)';
+		return Number.isFinite(updated) && updated <= botSeenAt(bot.id) ? 'var(--panel-muted)' : 'var(--panel-done)';
 	}
-	return BOT_STATUS_COLOR[bot.status] ?? 'var(--panel-muted)';
+	return botStatusColorFromStatus(bot.status);
 }
 
 function sidebarBotRow(bot: SidebarBot): HTMLElement {

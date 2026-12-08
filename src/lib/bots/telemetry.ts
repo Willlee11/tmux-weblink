@@ -126,6 +126,14 @@ export class TelemetryTracker {
 		return { tps: this.lastLive, stale: true };
 	}
 
+	/**
+	 * Forget the measured context footprint: the last usage no longer describes the
+	 * conversation after a compaction, and a stale figure would stick to the footer.
+	 */
+	resetContext(): void {
+		this.lastUsage = null;
+	}
+
 	/** Provider usage seen mid-stream; only the context footprint uses it. */
 	noteUsage(usage: Usage | undefined): void {
 		if (!usage) return;

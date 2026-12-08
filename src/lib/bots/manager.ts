@@ -744,6 +744,28 @@ export class BotManager {
 					const size = before !== undefined && after !== undefined ? `: ${before} → ${after} tokens` : '';
 					const retry = raw.willRetry === true ? ' (retrying now)' : '';
 					this.emit(botId, { type: 'notice', level: 'info', text: `Context compacted${size}${retry}`, at });
+					// The footer reads the measured footprint, which still describes the
+					// pre-compaction conversation: drop it and publish the new figure.
+					this.tracker(botId).resetContext();
+					if (after !== undefined) {
+						this.contextUsage.set(botId, after);
+					} else {
+						const inst = this.store.getInstance(botId);
+						const footprint = inst ? readSessionFootprint(inst.sessionFile) : { used: 0 };
+						if (footprint.used > 0) this.contextUsage.set(botId, footprint.used);
+						else this.contextUsage.delete(botId);
+						if (footprint.provider && footprint.model) {
+							this.activeModel.set(botId, { provider: footprint.provider, id: footprint.model });
+						}
+					}
+					this.telemetrySentAt.delete(botId);
+					this.sendLiveTelemetry(botId, at, true);
+					// The live rate may be gone by now (compaction ends a turn), so make
+					// sure the fresh context figure still reaches the client.
+					const used = this.contextUsedFor(botId);
+					if (used > 0) {
+						this.emit(botId, { type: 'telemetry', contextUsed: used, model: this.activeModel.get(botId), at });
+					}
 				} else if (raw.aborted === true) {
 					this.emit(botId, { type: 'notice', level: 'warn', text: 'Context compaction was aborted', at });
 				} else {
