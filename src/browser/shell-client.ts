@@ -4,6 +4,7 @@ import { icon } from '../lib/icons.js';
 import { toggleOverlayMenu } from './menu.js';
 import { clearLastView, readLastView, saveLastView } from './last-view.js';
 import { botStatusColor as botStatusColorFromStatus } from './status-colors.js';
+import type { BotInstance } from '../lib/bots/types.js';
 
 declare global {
 	interface Window {
@@ -201,7 +202,8 @@ function sessionGroupLabel(path: string, allPaths: string[], home?: string): str
 
 // Local sessions clustered by working directory: one header per path (showing
 // only the short tail, full path in the title) with plain session-name rows.
-type SidebarBot = { id: string; title: string; projectPath: string; status: string; parentBotId?: string; updatedAt?: string };
+/** Only the fields a sidebar row renders, derived from the hub's own type. */
+type SidebarBot = Pick<BotInstance, 'id' | 'title' | 'projectPath' | 'status' | 'parentBotId' | 'updatedAt'>;
 
 /** Where bots-client.ts records "the user has opened this bot". */
 const BOT_SEEN_KEY = 'tmuxweb.botSeen.';

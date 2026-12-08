@@ -2,50 +2,28 @@
  * Bots channel UI: template editor, per-project bot list, chat transcript with
  * tool cards and approval prompts, and the cross-bot "needs you" inbox.
  */
-type Catalog = {
-	version: string | null;
-	models: { provider: string; model: string; context?: string; thinking?: boolean }[];
-	skills: { id: string; name: string; description: string; path: string }[];
-	extensions: { id: string; name: string; kind: string; description?: string; path?: string }[];
-	prompts: { id: string; name: string; path: string }[];
-	mcp: { id: string; name: string; servers: Record<string, unknown> }[];
-	tools: { name: string; source: string }[];
-};
-
-type Manifest = {
-	name: string;
-	description?: string;
-	system?: string;
-	skills?: string[];
-	extensions?: string[];
-	prompts?: string[];
-	packages?: string[];
-	mcp?: { mcpServers: Record<string, unknown> };
-	tools?: { allow?: string[]; deny?: string[] };
-	model?: { provider?: string; id?: string; thinking?: string };
-	permissions?: { runtimeMode?: string };
-	projectResources?: string;
-	orchestrator?: boolean;
-};
-
-type Template = { id: string; manifest: Manifest };
-
-type Bot = {
-	id: string;
-	title: string;
-	templateId: string;
-	projectPath: string;
-	/** What the bot is working on now; `title` is the stable role name. */
-	task?: string;
-	/** Provider/model plus Pi's reasoning level (`thinking`: off … max). */
-	model?: { provider?: string; id?: string; thinking?: string };
-	status: string;
-	parentBotId?: string;
-	depth: number;
-	runtimeMode: string;
-	updatedAt: string;
-	lastText?: string;
-};
+// Types come from the hub, not from a copy: a field added on the server is a
+// compile error here instead of a silent drift. `import type` is erased by the
+// bundler, so this costs nothing at runtime.
+type Catalog = ServerCatalog;
+type Template = ServerTemplate;
+/** The slice of a bot these screens actually show. */
+type Bot = Pick<
+	BotInstance,
+	| 'id'
+	| 'title'
+	| 'task'
+	| 'templateId'
+	| 'projectPath'
+	| 'model'
+	| 'status'
+	| 'parentBotId'
+	| 'depth'
+	| 'runtimeMode'
+	| 'updatedAt'
+	| 'lastText'
+	| 'lastError'
+>;
 
 type Approval = {
 	id: string;
@@ -83,6 +61,15 @@ import { createMarkdownRenderer } from './markdown.js';
 import { formatDuration } from './format.js';
 import { clearLastView, saveLastView } from './last-view.js';
 import { botStatusColor } from './status-colors.js';
+import type {
+	BotInstance,
+	BotStatus,
+	RuntimeMode,
+	Catalog as ServerCatalog,
+	Template as ServerTemplate,
+	TemplateManifest,
+} from '../lib/bots/types.js';
+import { buildTemplateManifest } from './template-manifest.js';
 
 /** Assistant and user messages are markdown; tool output stays preformatted. */
 const renderMarkdown = createMarkdownRenderer(document);
@@ -1711,7 +1698,12 @@ function updateHeader(): void {
 }
 
 /** Short enough to sit in a pill next to the title on a phone. */
-const STATUS_SHORT: Record<string, string> = {
+/** Events arrive as free-form JSON; only a known status may overwrite the bot's. */
+function toBotStatus(value: unknown): BotStatus | null {
+	return typeof value === 'string' && value in STATUS_SHORT ? (value as BotStatus) : null;
+}
+
+const STATUS_SHORT: Record<BotStatus, string> = {
 	queued: 'queued',
 	starting: 'starting',
 	idle: 'ready',
@@ -1737,7 +1729,7 @@ function setModeButton(button: HTMLButtonElement, mode: string): void {
 	button.setAttribute('aria-label', label);
 }
 
-async function setApprovalMode(mode: string): Promise<void> {
+async function setApprovalMode(mode: RuntimeMode): Promise<void> {
 	if (!state.activeId) return;
 	try {
 		await api(`/api/bots/${state.activeId}/mode`, { method: 'POST', body: JSON.stringify({ mode }) });
@@ -2316,9 +2308,9 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 		// whatever state the bot had when that event was logged.
 		if (!silent) {
 			const bot = activeBot();
-			const next = String(event.status || '');
-			if (bot) bot.status = next || bot.status;
-			if (['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
+			const next = toBotStatus(event.status);
+			if (bot && next) bot.status = next;
+			if (next && ['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
 				state.queues.delete(botId);
 				refreshQueue();
 			}
@@ -2887,7 +2879,7 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 		modeSelect.appendChild(new Option(label, value));
 	}
 	modeSelect.value = data.instance.runtimeMode || 'supervised';
-	modeSelect.onchange = () => void setApprovalMode(modeSelect.value);
+	modeSelect.onchange = () => void setApprovalMode(modeSelect.value as RuntimeMode);
 	modeField.appendChild(modeSelect);
 	behaviour.appendChild(modeField);
 	body.appendChild(behaviour);
@@ -3132,7 +3124,7 @@ function checkboxList(
 
 function renderTemplateForm(body: HTMLElement, catalog: Catalog, template: Template | null): void {
 	body.textContent = '';
-	const m: Manifest = template ? JSON.parse(JSON.stringify(template.manifest)) : { name: 'new-bot', description: '' };
+	const m: TemplateManifest = template ? JSON.parse(JSON.stringify(template.manifest)) : { name: 'new-bot', description: '' };
 
 	const nameInput = el('input', 'bv-input');
 	nameInput.value = m.name;
@@ -3237,24 +3229,23 @@ function renderTemplateForm(body: HTMLElement, catalog: Catalog, template: Templ
 	save.onclick = async () => {
 		const [provider, modelId] = modelSelect.value.split('\n');
 		const mcp = catalog.mcp.find((p) => p.id === mcpSelect.value);
-		const manifest: Manifest = {
-			name: nameInput.value.trim() || 'bot',
-			description: descInput.value.trim() || undefined,
-			system: systemArea.value.trim() || undefined,
+		// Merge onto the existing manifest: fields the form does not edit survive.
+		const manifest = buildTemplateManifest(template?.manifest ?? null, {
+			name: nameInput.value,
+			description: descInput.value,
+			system: systemArea.value,
 			skills: skills.get(),
-			extensions: extensions.get().map((id) => (id.startsWith('builtin:') ? id : id)),
+			extensions: extensions.get(),
 			prompts: prompts.get(),
-			packages: packagesArea.value.split('\n').map((s) => s.trim()).filter(Boolean),
-			mcp: mcp ? { mcpServers: mcp.servers } : undefined,
-			tools: {
-				allow: toolBoxes.filter((t) => t.input.checked).map((t) => t.name),
-				deny: denyInput.value.split(',').map((s) => s.trim()).filter(Boolean),
-			},
-			model: provider ? { provider, id: modelId, thinking: thinkingSelect.value || undefined } : undefined,
-			permissions: { runtimeMode: modeSelect.value },
+			packagesText: packagesArea.value,
+			mcpServers: mcp?.servers,
+			allow: toolBoxes.filter((t) => t.input.checked).map((t) => t.name),
+			denyText: denyInput.value,
+			model: provider ? { provider, id: modelId, ...(thinkingSelect.value ? { thinking: thinkingSelect.value } : {}) } : undefined,
+			runtimeMode: modeSelect.value,
 			projectResources: projectSelect.value === 'inherit' ? 'inherit' : 'ignore',
-			orchestrator: orchInput.checked || undefined,
-		};
+			orchestrator: orchInput.checked,
+		});
 		try {
 			await api('/api/bots/templates', {
 				method: 'POST',
