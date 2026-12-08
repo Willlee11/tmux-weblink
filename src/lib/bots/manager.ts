@@ -24,6 +24,10 @@ const MAX_DEPTH = 4;
 /** First paint of a chat: the newest few events, older pages load on demand. */
 const INITIAL_PAGE = 20;
 const MAX_CONCURRENT_PER_PROJECT = 8;
+/** Handed to a bot whose turn a hub restart interrupted, so it resumes by itself. */
+const RESTART_RESUME_PROMPT =
+	'The hub restarted while you were mid-run; your previous turn was interrupted. Review what you had done so far (your session and any file changes are intact) and continue the task from where it stopped.';
+
 /** Watchdog thresholds for a run that produces nothing (silent hang). */
 const STALL_WATCH_INTERVAL_MS = 20_000;
 const STALL_WARN_MS = 120_000;
@@ -229,6 +233,15 @@ export class BotManager {
 				inst.status = 'stale';
 				interrupted = true;
 				changed = true;
+				// The turn that was running is gone, but the session and the files are
+				// intact: ask the bot to pick the task up again. A message that never made
+				// it to pi wins (it is the real task); this note is only the fallback.
+				if (!inst.pendingMessage) {
+					inst.pendingMessage = {
+						text: RESTART_RESUME_PROMPT,
+						at: new Date().toISOString(),
+					};
+				}
 			}
 			const mode = normaliseMode(inst.runtimeMode);
 			if (mode !== inst.runtimeMode) {
