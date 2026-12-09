@@ -1312,6 +1312,15 @@ export function renderShell(cfg: ShellConfig): string {
     color: inherit; border-radius: 6px; font: inherit; font-size: var(--text-2xs);
     padding: 2px 8px; min-height: 28px; cursor: pointer; touch-action: manipulation;
   }
+  /* "Now" sends the queue immediately; it carries the accent so it reads as the
+     primary action of the strip (Clear stays a plain outline). */
+  .bv-queue-now {
+    border-color: color-mix(in srgb, var(--panel-warn) 60%, transparent);
+    background: color-mix(in srgb, var(--panel-warn) 18%, transparent);
+    font-weight: 600; margin-left: 8px;
+  }
+  .bv-queue-now:hover:not(:disabled) { background: color-mix(in srgb, var(--panel-warn) 28%, transparent); }
+  .bv-queue-now:disabled { opacity: 0.6; cursor: default; }
   .bv-attach-strip { display: flex; gap: 6px; padding: 8px 10px 0; overflow-x: auto; }
   .bv-attach-strip[hidden] { display: none; }
   .bv-attach-chip { position: relative; flex: 0 0 auto; }

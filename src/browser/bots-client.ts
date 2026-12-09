@@ -88,6 +88,10 @@ const state = {
 	eventsAll: new Map<string, Record<string, unknown>[]>(),
 	/** True once the oldest stored event has been loaded: no more paging back. */
 	eventsDone: new Map<string, boolean>(),
+	/** Bots opened without a cached transcript: the socket's replay is on its way. */
+	awaitingReplay: new Set<string>(),
+	/** When that wait started, so a silent socket cannot leave a blank screen. */
+	awaitingSince: new Map<string, number>(),
 	/** Last streaming rate, last turn summary and context footprint, per bot. */
 	telemetry: new Map<string, {
 		live?: { tps: number | null; stale: boolean } | null;
@@ -1113,7 +1117,12 @@ function buildView(): void {
 			(error) => setComposerError(error instanceof Error ? error.message : String(error)),
 		);
 	};
-	queueBar.append(queueText, queueClear);
+	// "Now": stop the current turn and let the queued messages run right away.
+	const queueNow = el('button', 'bv-queue-clear bv-queue-now', 'Now');
+	queueNow.type = 'button';
+	queueNow.title = 'Stop this turn and send the queued messages now';
+	queueNow.onclick = () => void sendQueuedNow(queueNow);
+	queueBar.append(queueText, queueNow, queueClear);
 
 	// Approvals are the one thing that blocks a bot completely, so they get a strip
 	// of their own instead of only living in the overflow menu.
@@ -1665,8 +1674,10 @@ function closeBot(): void {
 	// Leaving the chat clears the highlight immediately, before any repaint.
 	markActiveBotRow(null);
 	if (state.activeId) {
-		state.eventsAll.delete(state.activeId);
-		state.eventsDone.delete(state.activeId);
+		// The cached events stay: reopening this bot paints from them immediately
+		// instead of waiting for the socket (and never shows a blank "no messages").
+		state.awaitingReplay.delete(state.activeId);
+		state.awaitingSince.delete(state.activeId);
 	}
 	// A compaction started for this bot keeps running server-side; its marker is
 	// dropped so a later visit is not blocked by a stale entry.
@@ -1712,8 +1723,8 @@ async function openBot(id: string): Promise<void> {
 	// by other paths, and waiting for that left the previous bot lit.
 	markActiveBotRow(id);
 	renderedItems = [];
-	state.eventsAll.delete(id);
-	state.eventsDone.delete(id);
+	// Do NOT drop what we already loaded for this bot: switching back should show the
+	// transcript immediately instead of a blank pane until the socket replays.
 	loadingEarlier = false;
 	earlierFailed = false;
 	userScrolledUp = false;
@@ -1739,7 +1750,20 @@ async function openBot(id: string): Promise<void> {
 	// the way so the chat is visible straight away.
 	(window as any).__collapseSidebar?.();
 	syncBotsViewport();
-	state.items.set(id, []);
+	// A cached transcript paints straight away; otherwise we are waiting for the
+	// socket's replay and must not claim "No messages yet" in the meantime.
+	const cachedEvents = state.eventsAll.get(id);
+	if (cachedEvents && cachedEvents.length > 0) {
+		state.awaitingReplay.delete(id);
+		state.items.set(id, []);
+		renderedItems = [];
+		for (const event of cachedEvents) handleEvent(event, true);
+		renderedItems = [];
+	} else {
+		state.items.set(id, []);
+		state.awaitingReplay.add(id);
+		state.awaitingSince.set(id, Date.now());
+	}
 	const view = document.getElementById('bots-view');
 	if (view) view.hidden = false;
 	const placeholder = document.getElementById('main-placeholder');
@@ -2320,11 +2344,33 @@ function renderTranscript(): void {
 	ensureToolTimer();
 }
 
+/** Still waiting for the socket's first replay: say so instead of "no messages". */
+function waitingForReplay(id: string): boolean {
+	if (!state.awaitingReplay.has(id)) return false;
+	const since = state.awaitingSince.get(id) ?? 0;
+	if (Date.now() - since < 10_000) return true;
+	// Ten silent seconds is a broken socket, not a slow one: stop pretending and let
+	// the reader retry.
+	state.awaitingReplay.delete(id);
+	state.awaitingSince.delete(id);
+	return false;
+}
+
 /** What an empty chat says: the role, the task, and why nothing has run yet. */
 function renderEmptyState(): HTMLElement {
 	const bot = activeBot();
 	const wrap = el('div', 'bv-empty');
 	if (!bot) return wrap;
+	if (waitingForReplay(bot.id)) {
+		wrap.appendChild(el('div', 'bv-empty-status', 'Loading messages…'));
+		// A timer re-renders once the grace period is over, so the retry row appears
+		// even if nothing else happens.
+		const id = bot.id;
+		window.setTimeout(() => {
+			if (state.activeId === id) renderTranscript();
+		}, 10_100);
+		return wrap;
+	}
 	wrap.appendChild(el('div', 'bv-empty-title', bot.title));
 	const task = (bot.task || '').trim().split('\n')[0];
 	if (task) {
@@ -2332,6 +2378,25 @@ function renderEmptyState(): HTMLElement {
 		const taskLine = el('div', 'bv-empty-task', line);
 		taskLine.title = task;
 		wrap.appendChild(taskLine);
+	}
+	const stale = state.awaitingSince.get(bot.id);
+	if (stale === undefined && (state.items.get(bot.id)?.length ?? 0) === 0 && state.eventsAll.get(bot.id) === undefined) {
+		// Never received a replay for this bot: not "empty", unreachable.
+		wrap.appendChild(el('div', 'bv-empty-status error', "Couldn't load messages"));
+		const retry = el('button', 'btn', 'Retry');
+		retry.type = 'button';
+		retry.onclick = () => {
+			retry.disabled = true;
+			state.awaitingReplay.add(bot.id);
+			state.awaitingSince.set(bot.id, Date.now());
+			recoverBotsSocket();
+			void refresh(true).finally(() => {
+				if (state.activeId === bot.id) renderTranscript();
+				retry.disabled = false;
+			});
+		};
+		wrap.appendChild(retry);
+		return wrap;
 	}
 	let text = 'Send a message to start.';
 	if (bot.status === 'queued') text = 'Waiting for a free slot in this project.';
@@ -2407,6 +2472,49 @@ function rebuildTranscript(id: string): void {
  * Ask the hub for the page of events just before the ones we hold. The offset is
  * the number of events already loaded, counted back from the end of the log.
  */
+/**
+ * Send the queued messages now: clear the queue to get its text, abort the run, then
+ * post each message back. The order matters - clearing first means the queue is empty
+ * by the time the prompt is accepted, so nothing can be delivered twice; and the
+ * prompt is only posted once the bot is idle, where it starts a fresh turn instead of
+ * being queued behind the run we just stopped.
+ */
+async function sendQueuedNow(button: HTMLButtonElement): Promise<void> {
+	const id = state.activeId;
+	if (!id) return;
+	const cached = state.queues.get(id);
+	const fallback = [...(cached?.steering ?? []), ...(cached?.followUp ?? [])];
+	const label = button.textContent;
+	button.disabled = true;
+	button.textContent = 'Sending…';
+	setComposerError(null);
+	try {
+		// 1. take the text out of Pi's queue (and out of its memory)
+		const cleared = await api<string[]>(`/api/bots/${id}/queue/clear`, { method: 'POST' });
+		const texts = (Array.isArray(cleared) ? cleared : []).filter((text) => typeof text === 'string' && text.trim());
+		// Nothing came back means Pi already consumed them: fall back to what we saw.
+		const outgoing = texts.length > 0 ? texts : fallback;
+		if (outgoing.length === 0) {
+			await refreshQueue();
+			return;
+		}
+		state.queues.delete(id);
+		refreshQueue();
+		// 2. stop whatever is running now
+		await api(`/api/bots/${id}/abort`, { method: 'POST' }).catch(() => undefined);
+		// 3. hand them over one by one; idle, each starts a new turn
+		for (const text of outgoing) {
+			await api(`/api/bots/${id}/input`, { method: 'POST', body: JSON.stringify({ text }) });
+		}
+		await refreshQueue();
+	} catch (error) {
+		setComposerError(error instanceof Error ? error.message : String(error));
+	} finally {
+		button.disabled = false;
+		button.textContent = label;
+	}
+}
+
 /** Set when the last page request failed; the row offers a retry instead of a toast. */
 let earlierFailed = false;
 
@@ -2648,6 +2756,8 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 		// history we already hold - that reset made "load earlier" fetch the same page
 		// again and again.
 		const list = Array.isArray(event.events) ? (event.events as Record<string, unknown>[]) : [];
+		state.awaitingReplay.delete(botId);
+		state.awaitingSince.delete(botId);
 		const existing = state.eventsAll.get(botId);
 		const merged = mergeReplayEvents(existing, list);
 		const wasDone = state.eventsDone.get(botId) === true;
@@ -3403,7 +3513,7 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 	// Template -> instance: the bot forgets its overrides and follows the template
 	// (including prompt edits made there since the bot was created).
 	syncBtn.onclick = () => {
-		if (!confirm('Discard every override on this bot and follow the template?')) return;
+		if (!confirm('Discard every override on this bot and follow the template? Only this bot changes - the template and other bots are untouched.')) return;
 		syncBtn.disabled = true;
 		void api<{ needsRestart?: boolean }>(`/api/bots/${id}/template/sync`, { method: 'POST' })
 			.then(async (res) => {
@@ -3417,15 +3527,31 @@ function renderBotSettings(body: HTMLElement, id: string, data: BotConfigRespons
 			});
 	};
 
-	// Instance -> template: the settings become the template default, so every other
-	// bot from that template picks them up on its next restart.
+	// Instance -> template: the settings become the template default. Say exactly which
+	// bots that reaches - "other bots" alone left people guessing.
 	overwriteBtn.onclick = () => {
 		const name = data.template?.name ?? 'this template';
-		if (!confirm(`Write this bot's settings into template 「${name}」? Other bots of this template will see the change the next time they restart.`)) return;
+		const templateId = activeBot()?.templateId ?? data.template?.id;
+		const siblings = state.bots.filter((bot) => bot.id !== id && bot.templateId === templateId);
+		const names = siblings.slice(0, 5).map((bot) => bot.title);
+		const more = siblings.length - names.length;
+		const impact =
+			siblings.length === 0
+				? 'No other bot uses it.'
+				: `These ${siblings.length} bot${siblings.length === 1 ? '' : 's'} use it and will pick the change up when they restart: ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}. Bots on other templates are not affected.`;
+		if (!confirm(`Write this bot's settings into template 「${name}」? ${impact}`)) return;
 		overwriteBtn.disabled = true;
 		void api<{ templateName?: string }>(`/api/bots/${id}/template/overwrite`, { method: 'POST' })
 			.then(async (res) => {
-				pushItem({ kind: 'notice', level: 'info', text: `Template updated: ${res.templateName ?? name}` });
+				const label = res.templateName ?? name;
+				pushItem({
+					kind: 'notice',
+					level: 'info',
+					text:
+						siblings.length === 0
+							? `Template updated: ${label} (no other bot uses it)`
+							: `Template updated: ${label} — ${siblings.length} other bot${siblings.length === 1 ? '' : 's'} will pick it up on restart`,
+				});
 				await refresh();
 				await openBotSettings();
 			})
