@@ -126,6 +126,10 @@ const state = {
 
 /** Reused and patched per streamed frame, so the list is never rebuilt wholesale. */
 let renderedItems: { item: Item; snapshot: Snapshot; node: HTMLElement }[] = [];
+/** Guards the cache heal in renderTranscript against folding itself again. */
+let healingTranscript = false;
+/** Cache length per bot whose fold produced nothing, so a repaint cannot refold it. */
+const healAttempts = new Map<string, number>();
 /** False once the reader scrolls up; streaming must not yank them back down. */
 let stickToBottom = true;
 /** First paint requests only the newest few events; older pages load on demand. */
@@ -1755,9 +1759,8 @@ async function openBot(id: string): Promise<void> {
 	const cachedEvents = state.eventsAll.get(id);
 	if (cachedEvents && cachedEvents.length > 0) {
 		state.awaitingReplay.delete(id);
-		state.items.set(id, []);
-		renderedItems = [];
-		for (const event of cachedEvents) handleEvent(event, true);
+		state.awaitingSince.delete(id);
+		foldCachedEvents(id);
 		renderedItems = [];
 	} else {
 		state.items.set(id, []);
@@ -2285,7 +2288,24 @@ function renderTranscript(): void {
 	const box = document.getElementById('bots-messages');
 	if (!box || !state.activeId) return;
 	if (document.getElementById('bots-view')?.hidden) return;
-	const items = state.items.get(state.activeId) || [];
+	let items = state.items.get(state.activeId) || [];
+	// Some path cleared the list (a snapshot, a rebuild) while the events are still
+	// cached: reconstruct instead of announcing "no messages". This is the safety net
+	// that makes a blank pane impossible, not merely unlikely.
+	if (items.length === 0 && !state.awaitingReplay.has(state.activeId) && !healingTranscript) {
+		const cachedLength = state.eventsAll.get(state.activeId)?.length ?? 0;
+		// Fold once per cache length: a cache that yields no items (telemetry only)
+		// must not be refolded on every repaint.
+		if (cachedLength > 0 && healAttempts.get(state.activeId) !== cachedLength) {
+			healingTranscript = true;
+			try {
+				items = foldCachedEvents(state.activeId);
+			} finally {
+				healingTranscript = false;
+			}
+			if (items.length === 0) healAttempts.set(state.activeId, cachedLength);
+		}
+	}
 	const follow = stickToBottom;
 	// An empty transcript (a fresh bot, or the state right after switching bots)
 	// has nothing to diff against, so it must wipe whatever the previous bot left -
@@ -2458,12 +2478,28 @@ function mergeReplayEvents(
 }
 
 /**
+ * Fold the cached events back into the transcript list.
+ *
+ * `snapshot` frames are skipped: a snapshot exists to reset the list, so replaying one
+ * while rebuilding would wipe the very items we are reconstructing (that reset is what
+ * left the pane blank between the hub's snapshot and its replay).
+ */
+function foldCachedEvents(id: string): Item[] {
+	state.items.set(id, []);
+	// Iterate a copy: folding must not chase events appended while it runs.
+	for (const event of [...(state.eventsAll.get(id) || [])]) {
+		if (String(event.type || '') === 'snapshot') continue;
+		handleEvent(event, true);
+	}
+	return state.items.get(id) || [];
+}
+
+/**
  * Rebuild one bot's transcript from the events cached so far. Silent on purpose:
  * the caller paints once with the viewport already compensated.
  */
 function rebuildTranscript(id: string): void {
-	state.items.set(id, []);
-	for (const event of state.eventsAll.get(id) || []) handleEvent(event, true);
+	foldCachedEvents(id);
 	renderedItems = [];
 	renderTranscript();
 }
@@ -2737,7 +2773,18 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 	if (!botId) return;
 	const items = state.items.get(botId) || [];
 	if (type === 'snapshot') {
-		state.items.set(botId, []);
+		// The hub sends a snapshot and then a replay. Clearing the list here painted an
+		// empty transcript in the gap between the two (any repaint in between - a status
+		// frame, the 6s poll - showed "No messages yet"), so only reset when there is
+		// nothing to lose; otherwise keep what we have until the replay lands.
+		if ((state.eventsAll.get(botId)?.length ?? 0) > 0) {
+			state.awaitingReplay.delete(botId);
+			state.awaitingSince.delete(botId);
+		} else {
+			state.items.set(botId, []);
+			state.awaitingReplay.add(botId);
+			state.awaitingSince.set(botId, Date.now());
+		}
 		// The hub sends the live instance with the snapshot, and the replay that
 		// follows is history: adopt the instance now so the header and sidebar show
 		// the bot as it is, not as it was when the oldest replayed event was written.
