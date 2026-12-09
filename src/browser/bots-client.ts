@@ -106,12 +106,16 @@ const state = {
 		model?: { provider: string; id: string };
 	}>(),
 	ws: null as WebSocket | null,
+	/** When the current socket was created: a CONNECTING socket younger than 3s is fine. */
+	wsOpenedAt: 0,
 	lastSocketAt: 0,
 	/** ok: hub reachable; degraded: retrying; offline: the browser has no network. */
 	connection: 'ok' as 'ok' | 'degraded' | 'offline',
 	refreshFailures: 0,
 	/** When set, the strip shows "Reconnected" until then. */
 	reconnectedUntil: 0,
+	/** Last time "Reconnected" was shown, so flapping cannot spam it. */
+	reconnectedShownAt: 0,
 	pollTimer: 0,
 	renderQueued: false,
 };
@@ -1773,6 +1777,7 @@ function openBotsSocket(id: string): void {
 	const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
 	const ws = new WebSocket(`${proto}//${location.host}/ws/bots/${encodeURIComponent(id)}?token=${encodeURIComponent(token())}`);
 	state.ws = ws;
+	state.wsOpenedAt = Date.now();
 	state.lastSocketAt = Date.now();
 	ws.onmessage = (event) => {
 		// Closing the old socket is asynchronous: a frame from the bot we just left
@@ -1790,6 +1795,8 @@ function openBotsSocket(id: string): void {
 	};
 	ws.onclose = () => {
 		if (state.ws !== ws) return;
+		// Only a socket we still own counts as lost; the reconnect below replaces it.
+		setConnection(navigator.onLine === false ? 'offline' : 'degraded');
 		if (state.activeId === id) {
 			setTimeout(() => {
 				if (state.activeId === id) recoverBotsSocket();
@@ -1857,10 +1864,19 @@ window.addEventListener('focusin', () => syncBotsViewport());
 window.setInterval(() => {
 	if (document.hidden || !state.activeId) return;
 	const ws = state.ws;
-	if (!ws || ws.readyState !== WebSocket.OPEN) recoverBotsSocket();
-	// A socket that stopped talking is as good as gone: the hub pings every few seconds.
 	if (navigator.onLine === false) setConnection('offline');
-	else if (state.activeId && Date.now() - state.lastSocketAt > 60_000 && state.connection === 'ok') setConnection('degraded');
+	// Silence is NOT a broken socket: an idle bot sends nothing for minutes, and it is
+	// a closed socket that matters. A socket that never opened gets 3s of grace so the
+	// first paint does not flash "connection lost".
+	if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+		setConnection('degraded');
+		recoverBotsSocket();
+	} else if (ws.readyState === WebSocket.CONNECTING) {
+		if (state.wsOpenedAt > 0 && Date.now() - state.wsOpenedAt > 3000) {
+			setConnection('degraded');
+			recoverBotsSocket();
+		}
+	}
 }, 20_000);
 
 function activeBot(): Bot | null {
@@ -2846,7 +2862,12 @@ async function refresh(deep = false): Promise<void> {
 /** Connection banner above the composer; the header pill follows it too. */
 function setConnection(next: 'ok' | 'degraded' | 'offline'): void {
 	const previous = state.connection;
-	if (previous !== 'ok' && next === 'ok') state.reconnectedUntil = Date.now() + 2000;
+	// "Reconnected" only when something was actually lost, and at most once per 10s:
+	// a flapping link must not flash a banner on every poll.
+	if (previous !== 'ok' && next === 'ok' && Date.now() - state.reconnectedShownAt > 10_000) {
+		state.reconnectedUntil = Date.now() + 2000;
+		state.reconnectedShownAt = Date.now();
+	}
 	state.connection = next;
 	renderConnectionBar();
 	updateHeader();
