@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -8,6 +8,7 @@ import { getBotStore } from './store.js';
 import { ensureSeedTemplates } from './seed-templates.js';
 import { uniqueList } from './lists.js';
 import { materialize, scanSkillDirs, THINKING_LEVELS } from './materialize.js';
+import { formatBytes, MARKDOWN_TAIL_BYTES, summarizeSessionJsonl } from './rescue-transcript.js';
 import { PiRpc } from './rpc.js';
 import { TelemetryTracker, type Usage } from './telemetry.js';
 import { BUILTIN_EXTENSIONS, buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
@@ -401,6 +402,14 @@ export class BotManager {
 		runtimeMode?: BotInstance['runtimeMode'];
 		brief?: string;
 		task?: string;
+		/**
+		 * Instance-level config applied before the instance is stored (and therefore
+		 * before pump() can start it). A rescue sets these, and patching afterwards
+		 * would let the bot start on the template defaults.
+		 */
+		projectResources?: BotInstance['projectResources'];
+		overrides?: BotInstance['overrides'];
+		model?: BotInstance['model'];
 	}): BotInstance {
 		const template = this.getTemplate(input.templateId);
 		if (!template) throw new Error(`unknown template: ${input.templateId}`);
@@ -456,14 +465,15 @@ export class BotManager {
 					(parent ? this.getTemplate(parent.templateId)?.manifest.childRuntimeMode : undefined) ||
 					template.manifest.permissions?.runtimeMode,
 			),
-			projectResources: template.manifest.projectResources || 'ignore',
+			projectResources: input.projectResources ?? template.manifest.projectResources ?? 'ignore',
 			status: 'queued',
 			sessionFile: path.join(this.store.sessionsDir(id), `${id}.jsonl`),
 			createdAt: now,
 			updatedAt: now,
-			model: template.manifest.model,
+			model: input.model ?? template.manifest.model,
 			brief: input.brief,
 			task: input.task,
+			...(input.overrides ? { overrides: input.overrides } : {}),
 		};
 		mkdirSync(this.store.sessionsDir(id), { recursive: true, mode: 0o700 });
 		this.store.saveInstance(inst);
@@ -1595,6 +1605,133 @@ export class BotManager {
 		this.store.saveInstance(inst);
 		this.emit(id, { type: 'status', status: 'queued', at: new Date().toISOString() });
 		this.pump();
+	}
+
+	/**
+	 * Rescue a bot that died: clone its configuration into a new bot, keep the old
+	 * conversation as files the new bot can read on demand, hand its sub-bots over and
+	 * then delete it.
+	 *
+	 * The conversation is deliberately *not* forked or replayed into the new session: a
+	 * dead bot's log can be tens of megabytes, and most of it is irrelevant to finishing
+	 * the job. Files plus a README let the new bot grep its way to the part it needs,
+	 * and keep the rescue cheap no matter how long the original ran.
+	 */
+	async rescueBot(oldId: string): Promise<{ newBotId: string; rescueDir: string }> {
+		const old = this.store.getInstance(oldId);
+		if (!old) throw new Error('bot not found');
+		const dir = this.store.rescueDir(oldId);
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+		// 1. the raw session, copied before anything can delete the instance directory.
+		// copyFileSync, not readFileSync: a long run leaves a file of many megabytes and
+		// there is no reason to hold it in memory just to move it.
+		let sessionBytes = 0;
+		let sessionFound = false;
+		let raw = '';
+		try {
+			sessionBytes = statSync(old.sessionFile).size;
+			copyFileSync(old.sessionFile, path.join(dir, 'transcript.jsonl'));
+			sessionFound = true;
+		} catch {
+			// No session file (the bot died before pi wrote one): the README says so.
+		}
+		// The readable rendering covers a bounded tail: past a few megabytes nobody reads
+		// a transcript top to bottom, and the full file is right next to it.
+		let truncated = false;
+		if (sessionFound) {
+			try {
+				if (sessionBytes <= MARKDOWN_TAIL_BYTES) raw = readFileSync(old.sessionFile, 'utf8');
+				else {
+					const fd = openSync(old.sessionFile, 'r');
+					try {
+						const buffer = Buffer.alloc(MARKDOWN_TAIL_BYTES);
+						const read = readSync(fd, buffer, 0, MARKDOWN_TAIL_BYTES, sessionBytes - MARKDOWN_TAIL_BYTES);
+						const text = buffer.subarray(0, read).toString('utf8');
+						// The window starts mid-line; drop that partial one.
+						raw = text.slice(text.indexOf('\n') + 1);
+						truncated = true;
+					} finally {
+						closeSync(fd);
+					}
+				}
+			} catch {
+				raw = '';
+			}
+		}
+		const summary = summarizeSessionJsonl(raw, { truncated });
+		writeFileSync(path.join(dir, 'transcript.md'), summary.markdown, { mode: 0o600 });
+		const readme = [
+			`# Rescue of "${old.title}"`,
+			'',
+			`- original bot: **${old.title}** (\`${old.id}\`)`,
+			`- rescued: ${new Date().toISOString()}`,
+			`- template: \`${old.templateId}\``,
+			`- project: \`${old.projectPath}\``,
+			`- messages: ${summary.messageCount}`,
+			`- raw session: transcript.jsonl (${formatBytes(sessionBytes)})`,
+			`- time span: ${summary.firstAt ?? 'unknown'} → ${summary.lastAt ?? 'unknown'}`,
+			'',
+			'## How to read this',
+			'',
+			'These files can be very large — a long run produces a transcript of many',
+			'megabytes. Do not load them whole:',
+			'',
+			'- `grep` for the topic, file name, command or error you are looking for,',
+			'- then `read` around the hit with `offset` and `limit`,',
+			'- `transcript.md` is the readable rendering; `transcript.jsonl` is the same',
+			'  content as the raw Pi session (one JSON object per line) if you need detail.',
+			'',
+			'Images are not inline in the markdown: they appear as',
+			'`[image omitted: <mime>, <bytes> bytes]` so the file stays searchable.',
+			'',
+			...(sessionFound
+				? []
+				: ['_No session file was found for this bot: the original conversation is not available._', '']),
+		].join('\n');
+		writeFileSync(path.join(dir, 'README.md'), readme, { mode: 0o600 });
+
+		// 2. the replacement bot, configured exactly like the one that died. The
+		// configuration goes in at creation time: pump() may start it straight away, and
+		// patching afterwards would let it boot on the template defaults.
+		const parent = old.parentBotId ? this.store.getInstance(old.parentBotId) : null;
+		const brief = [
+			`You are a rescue of an earlier bot ("${old.title}") that died. Its conversation is kept at:`,
+			`  ${path.join(dir, 'README.md')}   (start here: what it was doing, how big the log is)`,
+			`  ${path.join(dir, 'transcript.md')} (the readable transcript)`,
+			`  ${path.join(dir, 'transcript.jsonl')} (raw session, same content)`,
+			'Read what you need (grep / read with offset+limit) rather than loading everything, then continue the work.',
+		].join('\n');
+		const created = this.createInstance({
+			templateId: old.templateId,
+			title: `${old.title} (rescued)`,
+			projectPath: old.projectPath,
+			parentBotId: parent ? parent.id : undefined,
+			runtimeMode: old.runtimeMode,
+			brief,
+			projectResources: old.projectResources,
+			overrides: old.overrides ? structuredClone(old.overrides) : undefined,
+			model: old.model ? { ...old.model } : undefined,
+		});
+		// The template may be gone from disk while the instance still runs from a copy
+		// this hub has in memory; keep the new bot's own view of it.
+		this.emit(created.id, {
+			type: 'notice',
+			level: 'info',
+			text: `Rescued from "${old.title}"; its transcript is in ${dir}`,
+			at: new Date().toISOString(),
+		});
+
+		// 3. the old bot's sub-bots belong to the replacement now (not cascade-deleted)
+		for (const child of this.children(oldId)) {
+			child.parentBotId = created.id;
+			this.store.saveInstance(child);
+		}
+
+		// 4. the original goes away; deleteBot kills its runtime and cleans its worktree
+		// under the existing guards. Cascade stays off: the children moved already.
+		this.deleteBot(oldId, false);
+		// The directory is returned so the UI can point at it instead of guessing.
+		return { newBotId: created.id, rescueDir: dir };
 	}
 
 	/**

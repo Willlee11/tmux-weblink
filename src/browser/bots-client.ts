@@ -1013,6 +1013,37 @@ function buildView(): void {
 	const stopRun = menuItem('', 'stop', 'Stop run (this turn only)', () => void abortRun());
 	stopRun.title = 'Abort the current run; the bot and its session stay alive';
 	stopRun.setAttribute('aria-label', stopRun.title);
+	// Rescue: the bot is dead or will not start, so build a replacement from its own
+	// configuration and keep the old conversation as files it can read on demand.
+	const rescue = menuItem('', 'refresh', 'Rescue this bot', () => {
+		const id = state.activeId;
+		if (!id) return;
+		const kids = state.bots.filter((bot) => bot.parentBotId === id).length;
+		const question = [
+			'Rescue this bot?',
+			'• A new bot is created with the same template, project, model and overrides.',
+			'• The old transcript is saved as readable files it can read on demand.',
+			...(kids > 0 ? [`• Its ${kids} sub-bot${kids === 1 ? '' : 's'} will be re-parented to the new bot.`] : []),
+			'• This bot is then deleted (the transcript stays in the rescue folder).',
+		].join('\n');
+		if (!confirm(question)) return;
+		void api<{ newBotId?: string; rescueDir?: string }>(`/api/bots/${id}/rescue`, { method: 'POST' })
+			.then(async (res) => {
+				const newBotId = res?.newBotId;
+				await refresh(true);
+				if (!newBotId) return;
+				await openBot(newBotId);
+				// The folder is the interesting part: it is what the new bot reads.
+				pushItem({
+					kind: 'notice',
+					level: 'info',
+					text: `Rescued as "${activeBot()?.title ?? newBotId}" — the old transcript is in ${res?.rescueDir ?? 'the rescue folder'}`,
+				});
+			})
+			.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)));
+	});
+	rescue.title = 'Clone this bot and let it read the old conversation from files';
+	rescue.id = 'bv-bot-rescue';
 	const del = menuItem('danger', 'delete', 'Delete bot', () => {
 		if (!state.activeId) return;
 		if (!confirm('Delete this bot and its session?')) return;
@@ -1028,7 +1059,7 @@ function buildView(): void {
 	needsYou.id = 'bv-needs-you';
 	needsYou.title = 'Requests from any bot that are waiting for you';
 	// First entry: occasional but important, and it no longer earns header space.
-	moreMenu.append(needsYou, botSettings, allowAll, resume, stopRun, stop, el('div', 'bv-menu-sep'), del);
+	moreMenu.append(needsYou, botSettings, allowAll, resume, stopRun, stop, el('div', 'bv-menu-sep'), rescue, del);
 
 	const setMoreMenuOpen = (open: boolean): void => {
 		if (open) setModeMenuOpen(false);

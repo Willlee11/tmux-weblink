@@ -346,6 +346,17 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		}
 	});
 
+	// Rescue: clone this bot's configuration into a new bot, keep the old conversation
+	// as files, re-parent its sub-bots, then delete it. The front end opens the new bot.
+	app.post('/api/bots/:id/rescue', userOnly(), async (c) => {
+		try {
+			const { newBotId, rescueDir } = await manager.rescueBot(c.req.param('id'));
+			return c.json({ ok: true, newBotId, rescueDir });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
 	app.post('/api/bots/:id/resume', userOnly(), (c) => {
 		try {
 			manager.resume(c.req.param('id'));

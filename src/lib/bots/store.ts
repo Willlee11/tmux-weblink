@@ -160,6 +160,17 @@ export class BotStore {
 		return path.join(this.root, 'instances', id);
 	}
 
+	/**
+	 * Where a rescued bot's transcript is kept when the original is deleted.
+	 *
+	 * Under the bots root (not the shared data root) on purpose: it is bot data, it
+	 * shares the store's lifetime and permissions, and a test that pins
+	 * TMUX_WEB_BOTS_DIR to a temp directory does not write into the real one.
+	 */
+	rescueDir(id: string): string {
+		return path.join(this.root, 'rescues', id);
+	}
+
 	agentDir(id: string): string {
 		return path.join(this.instanceDir(id), 'agent');
 	}
