@@ -26,6 +26,10 @@ const MAX_DEPTH = 4;
 /** First paint of a chat: the newest few events, older pages load on demand. */
 const INITIAL_PAGE = 20;
 const MAX_CONCURRENT_PER_PROJECT = 8;
+/** How long to wait before the single retry when a parent cannot be woken. */
+const WAKE_RETRY_MS = 2000;
+/** Marks the lastError written by a failed wake, so it can be cleared again. */
+const WAKE_FAILURE_PREFIX = 'Could not wake this bot for a sub-bot result:';
 /** Handed to a bot whose turn a hub restart interrupted, so it resumes by itself. */
 const RESTART_RESUME_PROMPT =
 	'The hub restarted while you were mid-run; your previous turn was interrupted. Review what you had done so far (your session and any file changes are intact) and continue the task from where it stopped.';
@@ -1268,14 +1272,66 @@ export class BotManager {
 			summary ? `结果摘要：\n${summary}` : '（没有文本结果）',
 			`需要完整内容时用 bot_result({ botId: "${inst.id}" })；更多细节用 bot_status。`,
 		].join('\n');
+		// Waking a finished parent is the one delivery that nobody is watching: no answer
+		// comes back to the child, and a failure used to vanish into a bare catch. The
+		// parent then sits at "done" with only the UI notice above, which does not drive
+		// the model - so the work simply stalls. Failures are recorded and the wake is
+		// retried once before being reported.
 		void (async () => {
-			try {
+			const wake = async (): Promise<void> => {
 				await this.ensureRuntime(parentId);
 				await this.deliver(parentId, text, 'steer');
-			} catch {
-				/* parent not reachable right now; the notice still covers it */
+			};
+			let failure = '';
+			try {
+				await wake();
+				this.clearWakeError(parentId);
+				return;
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
 			}
+			// One retry: the usual causes are transient (the process just exited, the
+			// project slot was still occupied).
+			await new Promise((resolve) => setTimeout(resolve, WAKE_RETRY_MS));
+			// The parent may have been stopped, failed or deleted in the meantime; then
+			// there is nothing to wake and nothing worth reporting.
+			const again = this.store.getInstance(parentId);
+			if (!again || ['failed', 'cancelled'].includes(again.status) || this.stopping.has(parentId)) return;
+			try {
+				await wake();
+				this.clearWakeError(parentId);
+				return;
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
+			}
+			this.reportWakeFailure(parentId, failure);
 		})();
+	}
+
+	/**
+	 * Tell the user the parent could not be woken. The warn notice lands in the bot's
+	 * event log as well as its socket, so it is still there when the chat is reopened -
+	 * that log is the only evidence that a sub-bot result went nowhere.
+	 */
+	private reportWakeFailure(parentId: string, message: string): void {
+		const text = `${WAKE_FAILURE_PREFIX} ${message}`;
+		this.emit(parentId, { type: 'notice', level: 'warn', text, at: new Date().toISOString() });
+		const inst = this.store.getInstance(parentId);
+		if (!inst) return;
+		inst.lastError = text;
+		this.store.saveInstance(inst);
+	}
+
+	/**
+	 * A wake that eventually worked must not leave the earlier failure on the bot: the
+	 * client keeps showing `lastError` until the bot runs again, and a stale "could not
+	 * wake" reads like the bot is broken. Only our own message is cleared.
+	 */
+	private clearWakeError(parentId: string): void {
+		const inst = this.store.getInstance(parentId);
+		if (!inst || !inst.lastError?.startsWith(WAKE_FAILURE_PREFIX)) return;
+		inst.lastError = undefined;
+		this.store.saveInstance(inst);
 	}
 
 
