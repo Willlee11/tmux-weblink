@@ -1654,6 +1654,9 @@ async function applyUpdate(): Promise<void> {
 type UpdateStateView = {
 	state?: { phase?: string; from?: string; to?: string; error?: string; startedAt?: string; finishedAt?: string };
 	current?: string;
+	/** The version this process runs, and the one on disk (they differ after a failed restart). */
+	running?: string;
+	disk?: string;
 	log?: string;
 	/** Last lines of the upgrade log, shown in place when an upgrade fails. */
 	logTail?: string;
@@ -1761,7 +1764,13 @@ function renderUpdateState(view: UpdateStateView): boolean {
 		return false;
 	}
 	if (phase === 'failed') {
-		setUpdateNote(`Upgrade failed: ${view.state?.error || 'unknown error'}`, 'error');
+		// An upgrade that installed but never restarted is the common case here: say so,
+		// otherwise "failed" looks like npm broke and the new version stays unused.
+		const drift =
+			view.disk && view.running && view.disk !== view.running
+				? ` — v${view.disk} is installed on disk, the service still runs v${view.running}; restart it to use the new version`
+				: '';
+		setUpdateNote(`Upgrade failed: ${view.state?.error || 'unknown error'}${drift}`, 'error');
 		showUpdateLog(view.logTail);
 		// The button is clickable again (red) so the upgrade can be retried.
 		if (updateCheck) updateCheck.disabled = false;

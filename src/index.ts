@@ -38,6 +38,7 @@ import { cmdSetup, cmdTheme, printUsage, printVersion } from "./lib/cli.js";
 import { readSettings } from "./lib/settings.js";
 import { readActiveTheme } from "./lib/theme-store.js";
 import { buildApp } from "./lib/build-app.js";
+import { reconcileUpdateStateOnStart } from "./lib/update.js";
 import { shutdownBots } from "./lib/bots/manager.js";
 import { getDataRoot } from "./lib/state-paths.js";
 import { getBotManager } from "./lib/bots/manager.js";
@@ -359,6 +360,11 @@ function recordHubPid(): void {
 }
 
 recordHubPid();
+
+// An upgrade finishes by restarting us, so on boot the stored phase is the only
+// evidence of whether it worked: reconcile it now instead of on the first poll,
+// which left a failed upgrade sitting at "restarting" with nothing to move it.
+reconcileUpdateStateOnStart();
 
 const server = serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
 	console.log(`tmux-web running at http://localhost:${info.port}`);
