@@ -83,8 +83,14 @@ export function renderShell(cfg: ShellConfig): string {
   .fixed-header .brand:focus-visible { ${focusRing()} }
   .fixed-header .brand span { color: var(--panel-accent); font-weight: 500; }
   .fixed-header .brand a { color: inherit; text-decoration: none; }
+  /* Git status and the RAM readout share a right-aligned group. The push lives on the
+     group, not on #header-git: that element is hidden whenever there are no changes,
+     and an auto margin on a display:none child takes the RAM readout with it. */
+  .header-meta {
+    margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0;
+  }
   #header-git {
-    flex-shrink: 0; margin-left: auto;
+    flex-shrink: 1; min-width: 0;
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     font-size: 11px; font-family: var(--font-mono);
     color: var(--panel-muted); cursor: pointer;
@@ -1796,8 +1802,10 @@ export function renderShell(cfg: ShellConfig): string {
   <div class="brand" id="brand-toggle" role="button" tabindex="0" aria-label="Toggle session list" aria-expanded="true" title="Toggle session list">tmux<span>-weblink</span></div>
   <div class="header-actions">
   </div>
-  <div id="header-git" title="Click to browse repository"></div>
-  <span id="header-ram"></span>
+  <div class="header-meta">
+    <div id="header-git" title="Click to browse repository"></div>
+    <span id="header-ram"></span>
+  </div>
 </header>
 
 <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
