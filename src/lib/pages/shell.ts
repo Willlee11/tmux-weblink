@@ -67,6 +67,9 @@ export function renderShell(cfg: ShellConfig): string {
     display: flex; align-items: center; gap: 8px;
     padding-left: 12px; padding-right: 12px;
     box-sizing: border-box;
+    /* Last line of defence: a long branch name, a wide readout or a badge must not
+       push the strip past the viewport edge and clip something off-screen. */
+    overflow: hidden;
   }
   .fixed-header .brand {
     font-size: var(--text-base); font-weight: 600; color: var(--page-fg);
@@ -90,7 +93,7 @@ export function renderShell(cfg: ShellConfig): string {
     margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0;
   }
   #header-git {
-    flex-shrink: 1; min-width: 0;
+    flex-shrink: 1; min-width: 0; max-width: 100%;
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     font-size: 11px; font-family: var(--font-mono);
     color: var(--panel-muted); cursor: pointer;
@@ -466,6 +469,9 @@ export function renderShell(cfg: ShellConfig): string {
     font-size: var(--text-3xs); color: var(--panel-muted);
     margin: 2px 8px 6px 8px; padding: 0 10px;
     font-family: var(--font-mono); cursor: pointer;
+    /* The sidebar is narrow and the counts sit next to a branch name: truncate rather
+       than widen the sidebar. */
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0;
   }
   .sidebar-git:hover .git-diff-stats { color: var(--page-fg); }
   .git-diff-stats .add { color: var(--panel-success); }
@@ -525,27 +531,36 @@ export function renderShell(cfg: ShellConfig): string {
     display: none; position: fixed; z-index: 350;
     background: var(--panel-bg); border: 1px solid var(--panel-border);
     border-radius: 12px; box-shadow: var(--shadow-pop);
-    min-width: 320px; max-width: min(480px, calc(100vw - 24px)); max-height: 60vh;
-    overflow-y: auto; padding: 4px 0;
+    /* No min-width: on a narrow screen a 320px floor is wider than the viewport and
+       the popover runs off the right edge. Width comes from the clamp alone. */
+    width: min(480px, calc(100vw - 24px)); max-height: 60vh;
+    /* overflow-y: auto forces the horizontal axis to auto as well, which is how a single
+       long path turned into a sideways scrollbar (and looked like clipped text). */
+    overflow-y: auto; overflow-x: hidden; padding: 4px 0;
   }
   .git-popover.open { display: block; }
   .git-popover-header {
     padding: 8px 12px 4px; font-size: 10px; text-transform: uppercase;
     letter-spacing: 0.05em; color: var(--panel-muted); font-weight: 500;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   .git-popover-item {
-    display: flex; align-items: center; gap: 6px;
+    display: flex; align-items: center; gap: 6px; min-width: 0;
     padding: 7px 12px; font-size: 11px; font-family: var(--font-mono);
     color: var(--page-fg); cursor: default;
   }
   .git-popover-item:hover { background: color-mix(in srgb, var(--panel-accent) 6%, transparent); }
+  /* The path absorbs the leftover width and truncates: the numbers on the right keep
+     their place instead of being pushed out of the popover. */
   .git-popover-item .file-path {
-    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1 1 auto; min-width: 0;
+    overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   }
   .git-popover-item .file-add { color: var(--panel-success); flex-shrink: 0; width: 36px; text-align: right; }
   .git-popover-item .file-del { color: var(--panel-danger); flex-shrink: 0; width: 36px; text-align: right; }
   .git-popover-footer {
     padding: 6px 12px 6px; border-top: 1px solid var(--panel-border);
+    min-width: 0; overflow: hidden;
   }
   .git-popover-footer button {
     width: 100%; padding: 8px; border: none; border-radius: 8px;

@@ -473,6 +473,45 @@ function renderSidebarPayload(data: { recent?: { name: string; attached?: boolea
 		}
 }
 
+/** Longest path shown in the git popover before it is shortened in the middle. */
+const MIDDLE_ELLIPSIS_MAX = 44;
+
+/**
+ * Shorten a path in the middle, keeping the part that identifies it.
+ *
+ * The tail ellipsis CSS applies to the whole line, which cut off exactly what a reader
+ * wants - the file name. Cutting in the middle keeps the leading directories (enough to
+ * recognise the area) and the name (enough to know which file), with the parent folder
+ * kept next to it when it fits.
+ */
+function middleEllipsis(value: string, maxChars = MIDDLE_ELLIPSIS_MAX): string {
+	if (value.length <= maxChars) return value;
+	const cut = value.lastIndexOf('/');
+	const base = cut >= 0 ? value.slice(cut + 1) : value;
+	if (!base) return `${value.slice(0, Math.max(1, maxChars - 1))}…`;
+	// A file name that alone exceeds the budget keeps its own tail: the end of a long
+	// name (and its extension) identifies it, the beginning usually does not.
+	if (base.length + 2 >= maxChars) {
+		// Drop a separator that the cut landed in the middle of, so the name does not
+		// start with a stray "-"/"_"/"." ("…/-single-file…" reads like a typo).
+		return `…/${base.slice(-(maxChars - 2)).replace(/^[-._]+/, '')}`;
+	}
+	const dirs = cut > 0 ? value.slice(0, cut).split('/').filter(Boolean) : [];
+	const parent = dirs.length > 0 ? dirs[dirs.length - 1] : '';
+	const withParent = parent ? `${parent}/${base}` : base;
+	const tail = withParent.length + 3 <= maxChars ? withParent : base;
+	const budget = maxChars - tail.length - 2; // the "…/" costs two characters
+	const head: string[] = [];
+	let used = 0;
+	const leading = dirs.slice(0, Math.max(0, dirs.length - (tail === base ? 0 : 1)));
+	for (const segment of leading) {
+		if (used + segment.length + 1 > budget) break;
+		head.push(segment);
+		used += segment.length + 1;
+	}
+	return `${head.length > 0 ? `${head.join('/')}/` : ''}…/${tail}`;
+}
+
 function escHtml(s: string): string {
 	return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
@@ -737,7 +776,10 @@ const gitBackdrop = document.getElementById('git-popover-backdrop')!;
 function positionGitPopover() {
 	const headerRect = headerGitEl.getBoundingClientRect();
 	gitPopover.style.top = (headerRect.bottom + 4) + 'px';
-	gitPopover.style.left = Math.max(8, Math.min(headerRect.left, window.innerWidth - 400)) + 'px';
+	// Clamp against the popover's own width, not a guessed 400: a 480px panel anchored
+	// at a 900px header still ran off the right edge and its last column was cut.
+	const width = gitPopover.offsetWidth || Math.min(480, window.innerWidth - 24);
+	gitPopover.style.left = Math.max(8, Math.min(headerRect.left, window.innerWidth - width - 8)) + 'px';
 }
 
 function addBrowseListener() {
@@ -779,7 +821,7 @@ function showGitPopover() {
 				case 'R': statusBadge = '<span class="git-file-status R">R</span>'; break;
 			}
 			html += `<div class="git-popover-item" data-idx="${i}">
-			${statusBadge}<span class="file-path">${escHtml(f.path)}</span>
+			${statusBadge}<span class="file-path" title="${escHtml(f.path)}">${escHtml(middleEllipsis(f.path))}</span>
 			<span class="file-add">${add > 0 ? '+' + add : ''}</span>
 			<span class="file-del">${del > 0 ? '-' + del : ''}</span>
 		</div>`;
@@ -867,6 +909,7 @@ async function showGitDiff(filePath: string) {
 		mainPlaceholder.style.display = 'none';
 		gitDiffView.style.display = 'flex';
 		gdPath.textContent = filePath;
+		gdPath.title = filePath;
 		gdStatus.textContent = 'Loading…';
 		gdContent.innerHTML = '';
 		try {
@@ -943,6 +986,7 @@ function renderDiffInMain(filePath: string, diff: string, stagedDiff: string) {
 	}
 	const { html: diffLines, lineCount } = buildDiffHtml(diff, stagedDiff);
 	gdPath.textContent = filePath;
+	gdPath.title = filePath;
 	gdStatus.textContent = lineCount + ' lines';
 	gdContent.innerHTML = diffLines;
 }
