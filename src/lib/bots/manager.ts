@@ -221,6 +221,11 @@ export class BotManager {
 	private stallWarned = new Set<string>();
 	/** Prompts accepted by pi but not followed by `agent_start` yet: at -> since when. */
 	private awaitingStart = new Map<string, number>();
+	/**
+	 * Bots whose pending message was already re-sent once because pi never started on
+	 * it. Strictly one resend: a second silence is reported instead of retried again.
+	 */
+	private startRetried = new Set<string>();
 	private telemetrySentAt = new Map<string, number>();
 
 	constructor(port: number) {
@@ -295,10 +300,13 @@ export class BotManager {
 	}
 
 	/**
-	 * A prompt pi accepted but never started running. Different from the silent-run
-	 * check below: this looks at a short window right after delivery, where the usual
-	 * symptom is a rejected request (unsupported images, quota) that would otherwise
-	 * leave the bot sitting at "done" with nothing to show.
+	 * A prompt pi accepted but never started running.
+	 *
+	 * "Accepted" means the request came back, not that a run began: a prompt that lands
+	 * while pi is still initialising can be dropped, which is how a user's first message
+	 * disappeared and the second one worked. The message stays pending for exactly this
+	 * window, and after PROMPT_START_GRACE_MS without an agent_start it is handed over
+	 * once more - after that the silence is reported instead of retried forever.
 	 */
 	private checkAwaitingStart(): void {
 		if (this.awaitingStart.size === 0) return;
@@ -308,10 +316,35 @@ export class BotManager {
 			if (!inst || TERMINAL_STATUSES.includes(inst.status) || !this.runtimes.has(id)) {
 				// Nothing left to wait for: it ended (or the process is gone).
 				this.awaitingStart.delete(id);
+				this.startRetried.delete(id);
 				continue;
 			}
 			if (now - at < PROMPT_START_GRACE_MS) continue;
+			const pending = inst.pendingMessage;
+			if (pending && !this.startRetried.has(id)) {
+				// pi took the prompt and never started on it: hand the same text over once
+				// more, now that the process has had time to finish coming up. Images are not
+				// part of pendingMessage (they are not persisted), so a resend is text-only.
+				this.startRetried.add(id);
+				this.awaitingStart.set(id, now);
+				this.emit(id, {
+					type: 'notice',
+					level: 'info',
+					text: 'The bot accepted the message but did not start; sending it again.',
+					at: new Date().toISOString(),
+				});
+				void this.deliver(id, pending.text, pending.mode).catch((error: unknown) => {
+					const message = error instanceof Error ? error.message : String(error);
+					this.reportStartFailure(id, `The bot accepted the message but never started (tried twice). Check the model / try again. (${message})`);
+				});
+				continue;
+			}
 			this.awaitingStart.delete(id);
+			this.startRetried.delete(id);
+			if (pending) {
+				this.reportStartFailure(id, 'The bot accepted the message but never started (tried twice). Check the model / try again.');
+				continue;
+			}
 			this.emit(id, {
 				type: 'notice',
 				level: 'warn',
@@ -319,6 +352,20 @@ export class BotManager {
 				at: new Date().toISOString(),
 			});
 		}
+	}
+
+	/**
+	 * The prompt was accepted twice and pi still never ran: say so, on the bot too.
+	 * The pending message is dropped at this point - it has had its second chance, and
+	 * leaving it behind would replay it a third time on the next start.
+	 */
+	private reportStartFailure(id: string, text: string): void {
+		this.clearPendingMessage(id);
+		this.emit(id, { type: 'notice', level: 'warn', text, at: new Date().toISOString() });
+		const inst = this.store.getInstance(id);
+		if (!inst) return;
+		inst.lastError = text;
+		this.store.saveInstance(inst);
 	}
 
 	private checkStalls(): void {
@@ -630,7 +677,11 @@ export class BotManager {
 		this.stallWarned.delete(botId);
 		switch (type) {
 			case 'agent_start':
+				// The run really began: the pending message has been consumed and needs no
+				// resend, and the "never started" clock stops.
 				this.awaitingStart.delete(botId);
+				this.startRetried.delete(botId);
+				this.clearPendingMessage(botId);
 				this.streaming.add(botId);
 				this.tracker(botId).agentStart();
 				this.sendLiveTelemetry(botId, at, true);
@@ -1143,7 +1194,12 @@ export class BotManager {
 		}
 		try {
 			await this.deliver(id, text, mode, images);
-			this.clearPendingMessage(id);
+			// Accepted is not started: pi can drop a prompt that arrives while it is still
+			// coming up, and then nothing would ever pick this message up again - which is
+			// why a user's first message used to vanish and the second one worked. Keep the
+			// message as pending so the start watch can hand it over once more, and let
+			// agent_start be the proof that it was consumed.
+			this.awaitingStart.set(id, Date.now());
 		} catch (error) {
 			// The caller was told it failed and can retry; keeping it around would make
 			// the next start deliver a message the user believes was rejected.
@@ -1361,6 +1417,7 @@ export class BotManager {
 		this.runtimes.clear();
 		this.queues.clear();
 		this.awaitingStart.clear();
+		this.startRetried.clear();
 	}
 
 	stop(id: string, cascade = true): void {
@@ -1376,6 +1433,7 @@ export class BotManager {
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
 		this.awaitingStart.delete(id);
+		this.startRetried.delete(id);
 		this.clearQueueState(id);
 		this.expireApprovals(id, 'The bot was stopped before this was answered.');
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
@@ -1833,6 +1891,7 @@ export class BotManager {
 		this.runtimes.delete(id);
 		this.streaming.delete(id);
 		this.awaitingStart.delete(id);
+		this.startRetried.delete(id);
 		this.expireApprovals(id, 'The bot was deleted before this was answered.');
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);
