@@ -1313,11 +1313,15 @@ export function renderShell(cfg: ShellConfig): string {
     padding: 2px 8px; min-height: 28px; cursor: pointer; touch-action: manipulation;
   }
   /* "Now" sends the queue immediately; it carries the accent so it reads as the
-     primary action of the strip (Clear stays a plain outline). */
+     primary action of the strip (Clear stays a plain outline).
+     margin-left: auto pins Now and Clear to the right edge as a pair: with three
+     children, justify-content: space-between would park Now in the middle. With only
+     the label and Clear, auto on the first of them collapses to nothing and the
+     original left/right split is unchanged. */
   .bv-queue-now {
     border-color: color-mix(in srgb, var(--panel-warn) 60%, transparent);
     background: color-mix(in srgb, var(--panel-warn) 18%, transparent);
-    font-weight: 600; margin-left: 8px;
+    font-weight: 600; margin-left: auto;
   }
   .bv-queue-now:hover:not(:disabled) { background: color-mix(in srgb, var(--panel-warn) 28%, transparent); }
   .bv-queue-now:disabled { opacity: 0.6; cursor: default; }
