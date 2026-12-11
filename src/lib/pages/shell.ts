@@ -329,8 +329,12 @@ export function renderShell(cfg: ShellConfig): string {
   /* The bot glyph carries the run state (colour set per row in shell-client). */
   /* Sub-bots sit under their parent. The indent carries that on its own now - the
      corner glyph that used to mark them read as a stray bracket, and the count chip on
-     the parent row already says there is a group to open. */
-  .session-item.bot-item.bot-child { padding-left: 28px; }
+     the parent row already says there is a group to open.
+     It has to be measured from the group body's 30px, not from zero: 28px here (which
+     outranks the group rule) put children two pixels *left* of their parent. 52px is
+     that 30px plus one clear step of 22px, still leaving ~250px of title on a 360px
+     screen. */
+  .session-item.bot-item.bot-child { padding-left: 52px; }
   /* "3 sub-bots" on the parent row: the count is the reason to open the group, so it
      rides on the right edge where the other row metadata sits. A button, because it
      folds the group without leaving the chat. */
@@ -341,11 +345,23 @@ export function renderShell(cfg: ShellConfig): string {
     color: var(--panel-muted); cursor: pointer; touch-action: manipulation;
   }
   .bot-child-count:hover { color: var(--page-fg); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
+  /* The indent eats into the room a title has. Flex items do not shrink below their
+     text by default, so a long bot name used to be clipped mid-glyph by the sidebar
+     edge; truncate it instead. The count chip is a button and is unaffected. */
+  .session-item.bot-item > span {
+    min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  }
   .session-item.bot-item .bot-icon {
     width: 17px; height: 17px; flex-shrink: 0;
     fill: var(--bot-status, var(--panel-accent));
     transition: fill 0.2s;
   }
+  /* Slightly smaller for sub-bots: the size difference reads as one step down in the
+     tree, and the status colour still comes from the same --bot-status variable, so
+     the running pulse (which targets .bot-icon) keeps working unchanged. The selector
+     repeats the parent's specificity on purpose - a bare .bot-icon-child would lose to
+     .session-item.bot-item .bot-icon and stay at 17px. */
+  .session-item.bot-item .bot-icon-child { width: 15px; height: 15px; opacity: 0.9; }
   /* One visual channel per meaning: the row background says "this is the session
      you are looking at", the bar and the glyph say what the bot is doing. Without
      this the status tint outranked .session-item.active and the open row was
