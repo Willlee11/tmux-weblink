@@ -309,7 +309,9 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	row.style.setProperty('--bot-status', botStatusColor(bot));
 	row.innerHTML = `${icon('bot', 'class="bot-icon"')}<span>${escHtml(bot.title)}</span>`;
 	const kids = childrenOf(bot.id);
-	const isOpen = !bot.parentBotId || bot.id === expandedParentId;
+	// expandedParentId holds the *parent's* id, so a sub-bot is visible exactly when its
+	// own parent is the open group. Comparing bot.id here hid every sub-bot forever.
+	const isOpen = !bot.parentBotId || bot.parentBotId === expandedParentId;
 	// Folded sub-bots stay in the DOM (their status still updates) but take no space;
 	// `hidden` keeps this independent of the row's flex styling.
 	if (!isOpen) row.hidden = true;
