@@ -1682,6 +1682,51 @@ export class BotManager {
 		return (response.data as Record<string, unknown> | undefined) ?? {};
 	}
 
+	/**
+	 * Start a fresh conversation (pi's `/new`): the transcript file stays on disk, but
+	 * the context starts empty.
+	 *
+	 * The important part is not the RPC call but what happens after it: pi writes the
+	 * new session to a new file, and the instance has to learn that path. Otherwise the
+	 * next restart of this bot passes `--session <old file>` and the "fresh" session
+	 * comes back with the whole old conversation in it.
+	 */
+	async newSession(id: string): Promise<{ ok: boolean; sessionFile?: string; cancelled?: boolean }> {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const rpc = this.runtimes.get(id);
+		if (!rpc) throw new Error('bot is not running');
+		const created = await rpc.request({ type: 'new_session' }, 30_000);
+		const createdData = (created.data ?? {}) as Record<string, unknown>;
+		if (createdData.cancelled === true) {
+			// An extension vetoed it; the old session is still the live one.
+			return { ok: false, cancelled: true };
+		}
+		// Where the new session landed. A missing or unreadable path is not fatal for the
+		// in-memory session, but it must not be guessed at either: keep the old file then.
+		let sessionFile: string | undefined;
+		try {
+			const state = await rpc.request({ type: 'get_state' }, 10_000);
+			const file = (state.data as Record<string, unknown> | undefined)?.sessionFile;
+			if (typeof file === 'string' && file.trim()) sessionFile = file;
+		} catch {
+			/* reported below as "no path known", not as a failed new session */
+		}
+		if (sessionFile && sessionFile !== inst.sessionFile) {
+			inst.sessionFile = sessionFile;
+			inst.updatedAt = new Date().toISOString();
+			this.store.saveInstance(inst);
+		}
+		// The footer and the context popover still describe the old conversation.
+		this.contextUsage.delete(id);
+		this.tracker(id).resetContext();
+		this.telemetrySentAt.delete(id);
+		const at = new Date().toISOString();
+		this.emit(id, { type: 'telemetry', contextUsed: 0, model: this.activeModel.get(id), at });
+		this.sendLiveTelemetry(id, at, true);
+		return { ok: true, ...(sessionFile ? { sessionFile } : {}) };
+	}
+
 	/** Is a Pi process up for this bot right now? */
 	isRunning(id: string): boolean {
 		return this.runtimes.has(id);

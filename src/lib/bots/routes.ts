@@ -357,6 +357,16 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		}
 	});
 
+	// Fresh conversation (pi's /new). The transcript file stays; the context does not.
+	app.post('/api/bots/:id/new-session', userOnly(), async (c) => {
+		try {
+			const result = await manager.newSession(c.req.param('id'));
+			return c.json(result);
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
 	app.post('/api/bots/:id/resume', userOnly(), (c) => {
 		try {
 			manager.resume(c.req.param('id'));

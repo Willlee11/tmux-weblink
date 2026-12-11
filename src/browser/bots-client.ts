@@ -491,6 +491,43 @@ function ctxUsageLine(): string {
 	return `${formatTokens(used)} of ${windowLabel} used (${percent}%)`;
 }
 
+/**
+ * pi's /new: a fresh context.
+ *
+ * The server already pointed the instance at the new session file (otherwise a restart
+ * would load the old conversation back); here the transcript and telemetry have to be
+ * dropped as well, or the chat would keep showing the conversation that is no longer
+ * part of the context.
+ */
+async function startNewSession(id: string): Promise<boolean> {
+	const res = await api<{ ok?: boolean; sessionFile?: string; cancelled?: boolean }>(
+		`/api/bots/${id}/new-session`,
+		{ method: 'POST' },
+	);
+	if (!res?.ok) {
+		setComposerError(
+			res?.cancelled
+				? 'The new session was cancelled by an extension.'
+				: 'Could not start a new session.',
+		);
+		return false;
+	}
+	state.items.set(id, []);
+	state.eventsAll.set(id, []);
+	state.eventsDone.set(id, false);
+	state.telemetry.delete(id);
+	state.awaitingReplay.delete(id);
+	state.awaitingSince.delete(id);
+	renderedItems = [];
+	if (state.activeId === id) {
+		renderTranscript();
+		renderTelemetry();
+		refreshQueue();
+	}
+	pushItem({ kind: 'notice', level: 'info', text: 'Started a new session' }, id);
+	return true;
+}
+
 function ctxPopoverAction(label: string, description: string, onRun: (button: HTMLButtonElement) => void): HTMLElement {
 	const button = el('button', 'bv-ctx-pop-btn');
 	button.type = 'button';
@@ -559,6 +596,35 @@ function openCtxPopover(): void {
 						button.disabled = false;
 					}
 				})();
+			},
+		),
+	);
+
+	pop.appendChild(
+		ctxPopoverAction(
+			'New session',
+			'Start a fresh conversation. The transcript stays on disk but leaves the context.',
+			(button) => {
+				if (
+					!confirm(
+						'Start a new session? The current conversation stops being the context (the transcript file is kept on disk).',
+					)
+				)
+					return;
+				busy(button, 'Starting…');
+				void startNewSession(id)
+					.then((ok) => {
+						if (ok) closeCtxPopover();
+						else {
+							button.disabled = false;
+							const label = button.querySelector('.bv-ctx-pop-label');
+							if (label) label.textContent = 'New session';
+						}
+					})
+					.catch((error) => {
+						setComposerError(error instanceof Error ? error.message : String(error));
+						button.disabled = false;
+					});
 			},
 		),
 	);
