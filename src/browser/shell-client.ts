@@ -307,11 +307,12 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	// The state colours the bot glyph itself: a 6px dot on the far right was easy
 	// to miss, while the icon is already the row's anchor.
 	row.style.setProperty('--bot-status', botStatusColor(bot));
-	// A sub-bot gets the "agents" glyph: it is a spawned worker rather than a bot the
-	// reader created by hand, and the different shape makes the nesting obvious even
-	// before the indent is read. Colour still comes from --bot-status for both.
+	// A parent bot is the robot the reader created; a sub-bot is the vessel it spawned.
+	// Two shapes make the nesting obvious before the indent is read, and neither is the
+	// generic `bot` glyph, which every other screen still uses. Colour still comes from
+	// --bot-status for both.
 	row.innerHTML = `${
-		bot.parentBotId ? icon('agents', 'class="bot-icon bot-icon-child"') : icon('bot', 'class="bot-icon"')
+		bot.parentBotId ? icon('bot-child', 'class="bot-icon bot-icon-child"') : icon('bot-parent', 'class="bot-icon"')
 	}<span>${escHtml(bot.title)}</span>`;
 	const kids = childrenOf(bot.id);
 	// expandedParentId holds the *parent's* id, so a sub-bot is visible exactly when its
