@@ -1629,8 +1629,13 @@ type UpdateStatus = {
 	source?: string;
 	/** host:port of the proxy the hub sees in its environment, if any. */
 	proxy?: string;
+	/** Where the upgrade would install from (registry or github spec). */
+	installFrom?: string;
 	error?: string;
 };
+
+/** Where the last check said the upgrade would install from (registry or github spec). */
+let lastCheckedInstallFrom = '';
 
 /** How the source that answered should read in the popover. */
 const UPDATE_SOURCE_LABEL: Record<string, string> = {
@@ -1704,6 +1709,7 @@ async function checkForUpdates(): Promise<void> {
 			return;
 		}
 		const proxy = data.proxy;
+		lastCheckedInstallFrom = data.installFrom || '';
 		if (!data.hasUpdate) {
 			setUpdateNote(`Up to date (${data.current}${viaSource(data.source, proxy)}).`, 'ok');
 			return;
@@ -1711,8 +1717,9 @@ async function checkForUpdates(): Promise<void> {
 		if (data.canSelfUpdate) {
 			// A custom URL only reports the version; the install itself still uses npm.
 			const caveat = data.source === 'custom' ? ' Detection only — the upgrade installs from npm.' : '';
+			const installs = data.installFrom && data.source !== 'custom' ? ` Installing from ${data.installFrom}.` : '';
 			setUpdateNote(
-				`New version available: ${data.latest}${viaSource(data.source, proxy)} (installed ${data.current}).${caveat}`,
+				`New version available: ${data.latest}${viaSource(data.source, proxy)} (installed ${data.current}).${caveat}${installs}`,
 				'warn',
 			);
 			if (updateApply) {
@@ -1753,9 +1760,10 @@ async function applyUpdate(): Promise<void> {
 	// Installing restarts the hub either way, so both kinds ask first: a linked
 	// checkout is replaced on disk, a normal install cuts whatever is running.
 	const linked = updateApply.dataset.linked === '1';
+	const origin = lastCheckedInstallFrom ? `\n\nWill install from ${lastCheckedInstallFrom}` : '';
 	const question = linked
-		? 'This is a linked install (a symlink to a local checkout). Installing the published package will replace it, and your local source changes will stop being used. The service restarts too, interrupting running sessions and bot turns. Continue?'
-		: 'The service will restart; running sessions and bot turns will be interrupted. Continue?';
+		? `This is a linked install (a symlink to a local checkout). Installing the published package will replace it, and your local source changes will stop being used. The service restarts too, interrupting running sessions and bot turns. Continue?${origin}`
+		: `The service will restart; running sessions and bot turns will be interrupted. Continue?${origin}`;
 	if (!confirm(question)) return;
 	hideUpdateLog();
 	updateApply.disabled = true;

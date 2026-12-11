@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildUpgradeScript, compareVersions } from '../src/lib/update.js';
+import { buildUpgradeScript, compareVersions, installTargetFor } from '../src/lib/update.js';
 
 /**
  * A wrong systemd bus made the hub install the new version and then never restart,
@@ -73,6 +73,53 @@ describe('generated upgrade script', () => {
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+/**
+ * Detection and installation have to agree on the registry. A machine whose .npmrc
+ * points at a company mirror would otherwise be told by registry.npmjs.org that a new
+ * version exists and then install pkg@latest from the mirror, which may not have it.
+ */
+describe('installTargetFor', () => {
+	it('pins the public registry when the public registry answered', () => {
+		expect(installTargetFor('npm', '3.4.14')).toEqual({ spec: 'tmux-weblink@latest', registry: 'https://registry.npmjs.org' });
+		// The npm CLI fallback asked the same registry, so it installs from it too.
+		expect(installTargetFor('npm-cli', '3.4.14')).toEqual({ spec: 'tmux-weblink@latest', registry: 'https://registry.npmjs.org' });
+	});
+
+	it('pins the mirror when the mirror answered', () => {
+		expect(installTargetFor('mirror', '3.4.14')).toEqual({
+			spec: 'tmux-weblink@latest',
+			registry: 'https://registry.npmmirror.com',
+		});
+		expect(installTargetFor('npm-cli-mirror', '3.4.14')).toEqual({
+			spec: 'tmux-weblink@latest',
+			registry: 'https://registry.npmmirror.com',
+		});
+	});
+
+	it('installs a tagged commit for github sources, with no registry', () => {
+		expect(installTargetFor('github-raw', '3.4.14')).toEqual({ spec: 'github:Willlee11/tmux-weblink#v3.4.14', registry: null });
+		expect(installTargetFor('github-api', '3.4.14')).toEqual({ spec: 'github:Willlee11/tmux-weblink#v3.4.14', registry: null });
+	});
+
+	it('cannot derive a registry from a custom endpoint, so it leaves the default', () => {
+		expect(installTargetFor('custom', '3.4.14')).toEqual({ spec: 'tmux-weblink@latest', registry: null });
+	});
+});
+
+describe('update log header', () => {
+	it('names the registry the install will use', () => {
+		const script = buildUpgradeScript('tmux-weblink@latest', 'https://registry.npmjs.org', '3.4.13', '3.4.14', 'system', {
+			source: 'npm',
+			installFrom: 'https://registry.npmjs.org',
+		});
+		// First line of the log: which origin this run talks to, and why.
+		expect(script).toContain('installing tmux-weblink@latest from https://registry.npmjs.org (detected via npm)');
+		// …and the command itself carries the registry, so .npmrc cannot override it.
+		expect(script).toContain("if (registry) args.push('--registry', registry);");
+		expect(argsLine(script, 'restartArgs').length).toBeGreaterThan(0);
 	});
 });
 

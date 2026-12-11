@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 
 const PKG = 'tmux-weblink';
 const REPO = 'Willlee11/tmux-weblink';
+const NPM_REGISTRY = 'https://registry.npmjs.org';
 const MIRROR_REGISTRY = 'https://registry.npmmirror.com';
 /** Per source, so one slow registry cannot eat the whole budget. */
 const SOURCE_TIMEOUT_MS = 6000;
@@ -44,11 +45,17 @@ export type UpdateStatus = {
 	source?: UpdateSource;
 	/** Host:port of the proxy the environment points at, when one is configured. */
 	proxy?: string;
+	/**
+	 * Where the upgrade would install from - the registry that answered the check, or
+	 * the github spec. Shown before the upgrade runs, because detection and install are
+	 * supposed to use the same origin and the user should be able to see which.
+	 */
+	installFrom?: string;
 	error?: string;
 };
 
 const SOURCE_URLS: Record<BuiltinSource, string> = {
-	npm: `https://registry.npmjs.org/${PKG}/latest`,
+	npm: `${NPM_REGISTRY}/${PKG}/latest`,
 	mirror: `${MIRROR_REGISTRY}/${PKG}/latest`,
 	// The default branch is the release branch here: a push is followed by a tag.
 	'github-raw': `https://raw.githubusercontent.com/${REPO}/main/package.json`,
@@ -73,6 +80,8 @@ export type UpdateState = {
 	from?: string;
 	to?: string;
 	startedAt?: string;
+	/** Where this upgrade installed from (registry or github spec), for the log view. */
+	installFrom?: string;
 	/** When the restart was handed to systemd; the stale check measures from here. */
 	restartingAt?: string;
 	finishedAt?: string;
@@ -246,6 +255,7 @@ export function buildUpgradeScript(
 	from: string,
 	to: string | null,
 	scope: 'user' | 'system' = 'system',
+	origin?: { source: string; installFrom: string },
 ): string {
 	const nl = 'String.fromCharCode(10)';
 	const lines = [
@@ -279,9 +289,13 @@ export function buildUpgradeScript(
 		'  writeFileSync(statePath, JSON.stringify(state) + ' + nl + ');',
 		'}',
 		'',
-		`patch({ phase: 'installing', from: ${JSON.stringify(from)}, to: ${JSON.stringify(to)}, startedAt: ${JSON.stringify(new Date().toISOString())} });`,
-		// First line of the log: proof that the detached process really started.
-		"log('updater started: npm install -g ' + spec);",
+		`patch({ phase: 'installing', from: ${JSON.stringify(from)}, to: ${JSON.stringify(to)}, startedAt: ${JSON.stringify(new Date().toISOString())}${origin ? `, installFrom: ${JSON.stringify(origin.installFrom)}` : ''} });`,
+		// First line of the log: which registry this install uses and why. Detection and
+		// install have to agree, and when an upgrade goes wrong this is the answer to
+		// "which registry did it actually talk to?".
+		origin
+			? `log(${JSON.stringify(`installing ${spec} from ${origin.installFrom} (detected via ${origin.source})`)});`
+			: "log('updater started: npm install -g ' + spec);",
 		"const args = ['install', '-g', spec];",
 		"if (registry) args.push('--registry', registry);",
 		"log('running: npm ' + args.join(' '));",
@@ -349,9 +363,10 @@ function writeUpgradeScript(
 	from: string,
 	to: string | null,
 	scope: 'user' | 'system',
+	origin: { source: UpdateSource; installFrom: string },
 ): string {
 	const scriptPath = path.join(dataRoot, 'update-run.mjs');
-	const script = buildUpgradeScript(spec, registry, from, to, scope);
+	const script = buildUpgradeScript(spec, registry, from, to, scope, origin);
 	writeFileSync(scriptPath, script, { mode: 0o700 });
 	// Never hand a broken script to a detached process: it would fail unobserved.
 	try {
@@ -370,7 +385,7 @@ function writeUpgradeScript(
 
 /** Registries the npm CLI fallback tries, in order. */
 const NPM_CLI_REGISTRIES: { source: UpdateSource; registry: string }[] = [
-	{ source: 'npm-cli', registry: 'https://registry.npmjs.org' },
+	{ source: 'npm-cli', registry: NPM_REGISTRY },
 	{ source: 'npm-cli-mirror', registry: MIRROR_REGISTRY },
 ];
 
@@ -592,6 +607,7 @@ export async function checkUpdate(): Promise<UpdateStatus> {
 		canSelfUpdate: mode === 'npm',
 		mode,
 		...(latest && 'source' in resolved ? { source: resolved.source } : {}),
+		...(latest && 'source' in resolved ? { installFrom: installFromLabel(installTargetFor(resolved.source, latest)) } : {}),
 		...(proxy ? { proxy } : {}),
 		...('error' in resolved
 			? {
@@ -602,13 +618,51 @@ export async function checkUpdate(): Promise<UpdateStatus> {
 }
 
 /**
+ * What to install, and from where.
+ *
+ * Detection and installation must use the same registry: a machine whose `.npmrc`
+ * points at a company mirror would otherwise be told there is a new version by
+ * registry.npmjs.org and then install `pkg@latest` from the mirror, which may not have
+ * it yet - the upgrade installs an old build or fails outright, and the version check
+ * afterwards looks like a lie.
+ *
+ * GitHub sources install a tagged commit (`github:owner/repo#vX`), which carries its own
+ * origin, and a custom TMUX_WEB_UPDATE_URL only reports a version - nothing to derive a
+ * registry from, so those keep the CLI default (npmjs.org) and say so in the log.
+ */
+export function installTargetFor(source: UpdateSource, latest: string | null): { spec: string; registry: string | null } {
+	if (source === 'github-raw' || source === 'github-api') {
+		return { spec: `github:${REPO}#v${latest}`, registry: null };
+	}
+	if (source === 'mirror' || source === 'npm-cli-mirror') {
+		return { spec: `${PKG}@latest`, registry: MIRROR_REGISTRY };
+	}
+	if (source === 'custom') {
+		return { spec: `${PKG}@latest`, registry: null };
+	}
+	// Every registry-backed source (npm, npm-cli) pins the public registry explicitly.
+	return { spec: `${PKG}@latest`, registry: NPM_REGISTRY };
+}
+
+/** How the install target reads in the log: registry, or the github spec. */
+function installFromLabel(target: { spec: string; registry: string | null }): string {
+	return target.registry ?? (target.spec.startsWith('github:') ? target.spec : 'the default npm registry');
+}
+
+/**
  * Run the upgrade in a detached shell so it survives the restart it triggers, and
  * return immediately: the hub is about to be replaced on disk and restarted.
  *
  * The install target follows the source that produced the version: a registry gets
  * `pkg@latest` (plus `--registry` for the mirror), GitHub gets the tagged commit.
  */
-export function startSelfUpdate(opts: { force?: boolean } = {}): { latest: string | null; source: UpdateSource; proxy?: string } {
+export function startSelfUpdate(opts: { force?: boolean } = {}): {
+	latest: string | null;
+	source: UpdateSource;
+	proxy?: string;
+	/** Where this upgrade will fetch the package from, for the progress view. */
+	installFrom?: string;
+} {
 	if (updateMode() !== 'npm' && opts.force !== true) {
 		// A linked install is a symlink into a checkout: installing the published
 		// package would silently stop using those sources. Refuse unless the caller
@@ -620,11 +674,7 @@ export function startSelfUpdate(opts: { force?: boolean } = {}): { latest: strin
 	const recent = lastProbe && Date.now() - lastProbe.at < VERSION_REUSE_MS ? lastProbe : null;
 	const source: UpdateSource = recent?.source ?? 'npm';
 	const latest = recent?.latest ?? null;
-	// A custom endpoint only told us the version; where to install from is derived from
-	// the source that answered, and a custom URL gives nothing to derive from.
-	const target =
-		source === 'github-raw' || source === 'github-api' ? `github:${REPO}#v${latest}` : `${PKG}@latest`;
-	const registry = source === 'mirror' || source === 'npm-cli-mirror' ? MIRROR_REGISTRY : null;
+	const target = installTargetFor(source, latest);
 	const dataRoot = getDataRoot();
 	// Record the intent before anything runs: the UI polls this file, and the version
 	// check after the restart reconciles it to 'done'.
@@ -632,7 +682,10 @@ export function startSelfUpdate(opts: { force?: boolean } = {}): { latest: strin
 	writeUpdateState({ phase: 'installing', from, to: latest ?? undefined, startedAt: new Date().toISOString(), finishedAt: undefined, error: undefined });
 	let scriptPath: string;
 	try {
-		scriptPath = writeUpgradeScript(dataRoot, target, registry, from, latest, serviceScope());
+		scriptPath = writeUpgradeScript(dataRoot, target.spec, target.registry, from, latest, serviceScope(), {
+			source,
+			installFrom: installFromLabel(target),
+		});
 	} catch (cause) {
 		const message = cause instanceof Error ? cause.message : String(cause);
 		writeUpdateState({ phase: 'failed', finishedAt: new Date().toISOString(), error: message });
@@ -658,5 +711,5 @@ export function startSelfUpdate(opts: { force?: boolean } = {}): { latest: strin
 	});
 	child.unref();
 	const proxy = proxyHint();
-	return { latest, source, ...(proxy ? { proxy } : {}) };
+	return { latest, source, installFrom: installFromLabel(target), ...(proxy ? { proxy } : {}) };
 }

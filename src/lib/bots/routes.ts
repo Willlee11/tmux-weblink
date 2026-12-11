@@ -80,6 +80,8 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 			// Returns immediately; the upgrade runs detached and restarts the service.
 			// `force` lets a linked install be replaced by the published package, which
 			// the UI only sends after its own confirmation.
+			// The response carries installFrom as well: the page shows where the upgrade
+			// is fetching from while it runs.
 			return c.json({ ok: true, ...startSelfUpdate({ force: body.force === true }) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
