@@ -168,6 +168,9 @@ export function renderShell(cfg: ShellConfig): string {
     text-decoration: none; margin-bottom: 2px;
     transition: background 0.1s;
   }
+  /* The author-level display:flex on .session-item outranks the UA rule for [hidden],
+     so folded bot groups need this line to actually disappear. */
+  .session-item[hidden] { display: none; }
   .session-item:hover { background: color-mix(in srgb, var(--panel-accent) 8%, transparent); }
   .session-item.active { background: color-mix(in srgb, var(--panel-accent) 12%, transparent); color: var(--panel-accent); font-weight: 500; }
   .session-item .meta { margin-left: auto; font-size: var(--text-xs); color: var(--panel-muted); white-space: nowrap; }
@@ -324,12 +327,20 @@ export function renderShell(cfg: ShellConfig): string {
     box-shadow: inset 3px 0 0 color-mix(in srgb, var(--bot-status, var(--panel-accent)) 80%, transparent);
   }
   /* The bot glyph carries the run state (colour set per row in shell-client). */
-  /* Sub-bots sit under their parent, indented and marked. */
-  .session-item.bot-item.bot-child { padding-left: 24px; }
-  .session-item.bot-item.bot-child::before {
-    content: '└'; font-size: 10px; color: var(--panel-muted); opacity: 0.55;
-    margin-right: 2px; flex: 0 0 auto;
+  /* Sub-bots sit under their parent. The indent carries that on its own now - the
+     corner glyph that used to mark them read as a stray bracket, and the count chip on
+     the parent row already says there is a group to open. */
+  .session-item.bot-item.bot-child { padding-left: 28px; }
+  /* "3 sub-bots" on the parent row: the count is the reason to open the group, so it
+     rides on the right edge where the other row metadata sits. A button, because it
+     folds the group without leaving the chat. */
+  .bot-child-count {
+    margin-left: auto; flex-shrink: 0;
+    background: none; border: none; padding: 2px 4px; border-radius: 4px;
+    font: inherit; font-size: var(--text-3xs); font-family: var(--font-mono);
+    color: var(--panel-muted); cursor: pointer; touch-action: manipulation;
   }
+  .bot-child-count:hover { color: var(--page-fg); background: color-mix(in srgb, var(--panel-accent) 10%, transparent); }
   .session-item.bot-item .bot-icon {
     width: 17px; height: 17px; flex-shrink: 0;
     fill: var(--bot-status, var(--panel-accent));

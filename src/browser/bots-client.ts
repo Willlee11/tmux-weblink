@@ -1757,6 +1757,10 @@ async function openBot(id: string): Promise<void> {
 	// Paint the highlight right here as well: the sidebar is rebuilt on a timer and
 	// by other paths, and waiting for that left the previous bot lit.
 	markActiveBotRow(id);
+	// The sidebar folds sub-bots by default and keeps a single group open. Opening a
+	// bot decides which group that is: the one it belongs to (a sub-bot places you in
+	// its parent's group) or its own (a parent), and nothing when it has neither.
+	syncExpandedBotGroup(id);
 	renderedItems = [];
 	// Do NOT drop what we already loaded for this bot: switching back should show the
 	// transcript immediately instead of a blank pane until the socket replays.
@@ -2533,6 +2537,22 @@ function rebuildTranscript(id: string): void {
 	foldCachedEvents(id);
 	renderedItems = [];
 	renderTranscript();
+}
+
+/**
+ * Tell the sidebar which bot group should be open for this bot.
+ *
+ * A sub-bot has to sit inside its parent's group - a highlight on a row nobody can see
+ * would make the sidebar look broken - and a parent opens its own group, which is what
+ * makes the chevron count next to its name meaningful.
+ */
+function syncExpandedBotGroup(id: string): void {
+	const bot = state.bots.find((entry) => entry.id === id);
+	// A bot missing from the list means the snapshot has not landed yet; folding every
+	// group on the way past would just make the sidebar flicker.
+	if (!bot) return;
+	const hasChildren = state.bots.some((entry) => entry.parentBotId === id);
+	(window as any).__setExpandedBotGroup?.(bot.parentBotId ?? (hasChildren ? id : null));
 }
 
 /**

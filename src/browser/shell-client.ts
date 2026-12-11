@@ -119,6 +119,10 @@ function setMode(mode: 'sessions' | 'files') {
 		lastSidebarPayload = '';
 		renderSessionList();
 	} else {
+		// The files tab replaces the list; coming back must not restore a bot group.
+		expandedParentId = null;
+		writeExpandedParent(null);
+		lastSidebarPayload = '';
 		renderFileRoots();
 	}
 }
@@ -145,7 +149,15 @@ async function renderSessionList() {
 		const bots = (((window as any).__botsSnapshot || []) as { id: string; title: string; status: string; projectPath: string }[]).map(
 			(bot) => [bot.id, bot.title, bot.status, bot.projectPath],
 		);
-		const payload = JSON.stringify({ recent: data.recent, agents: data.agents, tombstones: data.tombstones, bots });
+		const payload = JSON.stringify({
+			recent: data.recent,
+			agents: data.agents,
+			tombstones: data.tombstones,
+			bots,
+			// Which group is open decides which rows exist: without it, opening a group
+			// would not repaint until some bot happened to change status.
+			expanded: expandedParentId,
+		});
 		if (payload === lastSidebarPayload) return;
 		lastSidebarPayload = payload;
 		renderSidebarPayload(data);
@@ -163,6 +175,52 @@ async function renderSessionList() {
 	});
 	restoreActivityClasses();
 }
+
+/**
+ * The one bot group (a parent and its sub-bots) that is open in the sidebar.
+ *
+ * Sub-bots are hidden by default: a folder with an orchestrator and a dozen workers is
+ * unreadable otherwise. Opening one group closes the others - the accordion keeps the
+ * list short - and the choice is remembered so a reload does not reshuffle the tree.
+ */
+const BOT_GROUP_EXPANDED_KEY = 'tmuxweb.bots.expandedParent';
+let expandedParentId: string | null = readExpandedParent();
+
+function readExpandedParent(): string | null {
+	try {
+		return localStorage.getItem(BOT_GROUP_EXPANDED_KEY) || null;
+	} catch {
+		return null;
+	}
+}
+
+function writeExpandedParent(id: string | null): void {
+	try {
+		if (id) localStorage.setItem(BOT_GROUP_EXPANDED_KEY, id);
+		else localStorage.removeItem(BOT_GROUP_EXPANDED_KEY);
+	} catch {
+		/* private mode: the group simply does not persist */
+	}
+}
+
+/**
+ * Open the group that contains `parentId` (or close every group with null).
+ *
+ * Called by the bots view when a bot is opened, so the sidebar always agrees with the
+ * chat on screen. The payload fingerprint is reset as well: the group state is part of
+ * it, and without that the poll would see "nothing changed" and skip the repaint.
+ */
+function setExpandedBotGroup(parentId: string | null): void {
+	// Nothing changed: no fetch. A group that gains its first sub-bot still repaints
+	// through the normal poll, because the bot snapshot is part of the fingerprint.
+	if (parentId === expandedParentId) return;
+	expandedParentId = parentId;
+	writeExpandedParent(parentId);
+	lastSidebarPayload = '';
+	void renderSessionList();
+}
+
+(window as any).__setExpandedBotGroup = setExpandedBotGroup;
 
 const SIDEBAR_GROUP_COLLAPSE_KEY = 'tmux-web-sidebar-group-collapsed';
 
@@ -250,11 +308,47 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	// to miss, while the icon is already the row's anchor.
 	row.style.setProperty('--bot-status', botStatusColor(bot));
 	row.innerHTML = `${icon('bot', 'class="bot-icon"')}<span>${escHtml(bot.title)}</span>`;
+	const kids = childrenOf(bot.id);
+	const isOpen = !bot.parentBotId || bot.id === expandedParentId;
+	// Folded sub-bots stay in the DOM (their status still updates) but take no space;
+	// `hidden` keeps this independent of the row's flex styling.
+	if (!isOpen) row.hidden = true;
+	if (!bot.parentBotId && kids > 0) {
+		// A count, not just a chevron: "3 sub-bots" is the reason to open the group.
+		const chip = document.createElement('button');
+		chip.type = 'button';
+		chip.className = 'bot-child-count';
+		const open = bot.id === expandedParentId;
+		chip.textContent = `${open ? '▾' : '▸'} ${kids}`;
+		chip.title = open ? 'Hide sub-bots' : 'Show sub-bots';
+		chip.setAttribute('aria-expanded', open ? 'true' : 'false');
+		chip.setAttribute('aria-label', `${open ? 'Hide' : 'Show'} ${kids} sub-bot${kids === 1 ? '' : 's'}`);
+		// The chip collapses from inside an open group without leaving the chat; the row
+		// itself opens the parent (and, with it, the group).
+		chip.addEventListener('click', (event) => {
+			event.stopPropagation();
+			setExpandedBotGroup(open ? null : bot.id);
+		});
+		row.appendChild(chip);
+	}
 	row.addEventListener('click', (event) => {
 		event.stopPropagation();
+		// Clicking the parent opens the chat *and* its group; clicking a sub-bot keeps
+		// the group it is in open. Rows without sub-bots behave exactly as before.
+		if (bot.parentBotId) {
+			if (expandedParentId !== bot.parentBotId) setExpandedBotGroup(bot.parentBotId);
+		} else if (kids > 0) {
+			setExpandedBotGroup(bot.id);
+		}
 		(window as any).__openBot?.(bot.id);
 	});
 	return row;
+}
+
+/** How many sub-bots a parent has, straight from the published snapshot. */
+function childrenOf(parentId: string): number {
+	const bots = ((window as any).__botsSnapshot || []) as { parentBotId?: string }[];
+	return bots.filter((bot) => bot.parentBotId === parentId).length;
 }
 
 function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; path?: string }[], home?: string, agentId?: string, online = true) {
@@ -567,6 +661,9 @@ function escHtml(s: string): string {
 		// Bot rows have no data-session, so the loop above already drops them; clear
 		// them explicitly too, since a deferred closeBot()/repaint may add one back.
 		for (const row of sidebarContent.querySelectorAll('.session-item.bot-item.active')) row.classList.remove('active');
+		// Opening a session leaves the bot view, so no group stays open: a sub-bot list
+		// under a session you just switched to is noise.
+		setExpandedBotGroup(null);
 
 		try {
 			currentTerminal = await initTerminal(terminalContainer, name, {
