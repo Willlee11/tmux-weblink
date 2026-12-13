@@ -2641,27 +2641,51 @@ async function sendQueuedNow(button: HTMLButtonElement): Promise<void> {
 	button.disabled = true;
 	button.textContent = 'Sending…';
 	setComposerError(null);
+	/** What we are about to send, so a failure can hand it back to the reader. */
+	let outgoing = '';
+	let count = 0;
 	try {
 		// 1. take the text out of Pi's queue (and out of its memory)
 		const cleared = await api<string[]>(`/api/bots/${id}/queue/clear`, { method: 'POST' });
 		const texts = (Array.isArray(cleared) ? cleared : []).filter((text) => typeof text === 'string' && text.trim());
 		// Nothing came back means Pi already consumed them: fall back to what we saw.
-		const outgoing = texts.length > 0 ? texts : fallback;
-		if (outgoing.length === 0) {
+		const queued = texts.length > 0 ? texts : fallback;
+		if (queued.length === 0) {
 			await refreshQueue();
 			return;
 		}
+		// One message, not one per entry: each separate input starts its own turn, and
+		// that is exactly what a reader who pressed "Now" is trying to avoid. The queued
+		// order is kept (steering before follow-up, as clearQueue returns it) and the
+		// entries stay separated by a blank line so they still read as paragraphs.
+		outgoing = queued.length === 1 ? queued[0] : queued.join('\n\n');
+		count = queued.length;
 		state.queues.delete(id);
 		refreshQueue();
 		// 2. stop whatever is running now
 		await api(`/api/bots/${id}/abort`, { method: 'POST' }).catch(() => undefined);
-		// 3. hand them over one by one; idle, each starts a new turn
-		for (const text of outgoing) {
-			await api(`/api/bots/${id}/input`, { method: 'POST', body: JSON.stringify({ text }) });
-		}
+		// 3. one delivery; idle, it starts a single fresh turn
+		await api(`/api/bots/${id}/input`, { method: 'POST', body: JSON.stringify({ text: outgoing }) });
 		await refreshQueue();
+		pushItem({
+			kind: 'notice',
+			level: 'info',
+			text: count === 1 ? 'Sent the queued message' : `Sent ${count} queued messages as one`,
+		});
 	} catch (error) {
 		setComposerError(error instanceof Error ? error.message : String(error));
+		// The queue was already cleared, so without this the text would be gone for good.
+		// Put it back where the reader can send it again (draft + field).
+		if (outgoing) {
+			state.queues.delete(id);
+			refreshQueue();
+			saveDraft(id, outgoing);
+			const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
+			if (input && !input.value.trim() && state.activeId === id) {
+				input.value = outgoing;
+				autoGrow(input);
+			}
+		}
 	} finally {
 		button.disabled = false;
 		button.textContent = label;
