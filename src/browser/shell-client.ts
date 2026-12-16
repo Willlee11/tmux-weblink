@@ -300,7 +300,11 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 	const botsView = document.getElementById('bots-view');
 	const view = readLastView();
 	const activeBotId = botsView && !botsView.hidden && view?.kind === 'bot' ? view.id : null;
-	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}${bot.id === activeBotId ? ' active' : ''}`;
+	// A parent whose sub-bot is running gets the pulsing glyph as well, so a folded
+	// group does not look idle while its worker works. The class carries the animation
+	// only: data-status and --bot-status still describe this bot's own state.
+	const groupRunning = !bot.parentBotId && hasRunningChild(bot.id);
+	row.className = `session-item bot-item${bot.parentBotId ? ' bot-child' : ''}${groupRunning ? ' bot-group-running' : ''}${bot.id === activeBotId ? ' active' : ''}`;
 	row.setAttribute('data-bot-id', bot.id);
 	row.dataset.status = bot.status;
 	row.title = `Bot · ${bot.status.replace(/_/g, ' ')}${bot.parentBotId ? ' · sub-bot' : ''} · ${bot.projectPath}`;
@@ -357,6 +361,12 @@ function sidebarBotRow(bot: SidebarBot): HTMLElement {
 function childrenOf(parentId: string): number {
 	const bots = ((window as any).__botsSnapshot || []) as { parentBotId?: string }[];
 	return bots.filter((bot) => bot.parentBotId === parentId).length;
+}
+
+/** Is any sub-bot of this parent running right now? */
+function hasRunningChild(parentId: string): boolean {
+	const bots = ((window as any).__botsSnapshot || []) as { parentBotId?: string; status?: string }[];
+	return bots.some((bot) => bot.parentBotId === parentId && bot.status === 'running');
 }
 
 function renderLocalSessionGroups(sessions: { name: string; attached?: boolean; path?: string }[], home?: string, agentId?: string, online = true) {

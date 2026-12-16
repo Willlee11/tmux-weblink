@@ -391,6 +391,13 @@ export function renderShell(cfg: ShellConfig): string {
     .session-item.bot-item[data-status="running"] .bot-icon {
       animation: bot-run 2.2s ease-in-out infinite;
     }
+    /* A folded group whose sub-bot is running breathes too, so a parent sitting at
+       "done" does not look idle while its worker is busy. Only the animation is added:
+       --bot-status and data-status keep describing the parent's own state, and the same
+       animation name means a parent that is itself running does not pulse twice. */
+    .session-item.bot-item.bot-group-running .bot-icon {
+      animation: bot-run 2.2s ease-in-out infinite;
+    }
     /* Its dot in the sub-bot strip (kept in one place, so the two duplicated strip
        blocks in the mobile query cannot drift apart). */
     .bv-child[data-status="running"] .bv-child-dot {
