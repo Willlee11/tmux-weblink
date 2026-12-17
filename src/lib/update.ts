@@ -167,25 +167,6 @@ function writeStateFile(state: UpdateState): void {
 	}
 }
 
-let reconciled = false;
-
-/**
- * After a restart the stored phase is stale: if the version now running is the one
- * the upgrade was installing, it worked. Runs once per process.
- */
-function reconcileState(): void {
-	if (reconciled) return;
-	reconciled = true;
-	const state = readStateFile();
-	if (!state.to) return;
-	const inFlight = state.phase === 'installing' || state.phase === 'restarting';
-	// "restarting" with an unchanged version may just mean the restart is still in
-	// flight, so only a matching version is proof of success.
-	if (inFlight && currentVersion() === state.to) {
-		writeStateFile({ ...state, phase: 'done', finishedAt: new Date().toISOString(), error: undefined });
-	}
-}
-
 /**
  * A restart that was scheduled but never happened (wrong bus, missing timer) left the
  * phase at "restarting" with nothing to move it: the hub keeps running, the version
@@ -194,27 +175,77 @@ function reconcileState(): void {
  */
 const STALE_RESTART_MS = 15 * 60_000;
 
-export function readUpdateState(): UpdateState {
-	reconcileState();
-	return expireStaleRestart(readStateFile());
+let reconciled = false;
+
+/**
+ * Did the upgrade described by this state actually land?
+ *
+ * The target version is the strong signal, but it is not always known: an upgrade
+ * started from a stale (or absent) version probe recorded `to: null`, and a state file
+ * that cannot say what it was installing used to be unreconcilable - the install worked,
+ * the service restarted, and the UI sat at "restarting" forever. In that case the
+ * version *having changed* is the evidence.
+ */
+function upgradeArrived(state: UpdateState, current: string): boolean {
+	if (state.to) return current === state.to;
+	return Boolean(state.from) && current !== state.from;
 }
 
-function expireStaleRestart(state: UpdateState): UpdateState {
-	if (state.phase !== 'restarting') return state;
-	// The clock starts when the restart was scheduled; older state files only have
-	// startedAt, which is a safe fallback (it is never later than the restart).
-	const since = Date.parse(String(state.restartingAt ?? state.startedAt ?? ''));
-	if (!Number.isFinite(since)) return state;
-	if (Date.now() - since < STALE_RESTART_MS) return state;
-	if (state.to && currentVersion() === state.to) return state; // it did restart
-	const next: UpdateState = {
-		...state,
-		phase: 'failed',
-		finishedAt: new Date().toISOString(),
-		error: 'restart never happened (stale)',
-	};
-	writeStateFile(next);
+/**
+ * What the stored state should become, given the version now running.
+ *
+ * Pure and exported so the decisions can be tested without touching a package.json:
+ * the callers pass currentVersion().
+ *  - landed (target reached, or the version moved when there was no target) -> done
+ *  - still "restarting" long after the timer should have fired, and not landed -> failed
+ *  - anything else -> unchanged (a restart may simply still be in flight)
+ */
+export function reconcileAgainstVersion(state: UpdateState, current: string, now = Date.now()): UpdateState {
+	const inFlight = state.phase === 'installing' || state.phase === 'restarting';
+	if (!inFlight) return state;
+	if (upgradeArrived(state, current)) {
+		return { ...state, phase: 'done', finishedAt: new Date().toISOString(), error: undefined };
+	}
+	if (state.phase === 'restarting') {
+		// The clock starts when the restart was scheduled; older state files only have
+		// startedAt, which is a safe fallback (it is never later than the restart).
+		const since = Date.parse(String(state.restartingAt ?? state.startedAt ?? ''));
+		if (Number.isFinite(since) && now - since >= STALE_RESTART_MS) {
+			return {
+				...state,
+				phase: 'failed',
+				finishedAt: new Date().toISOString(),
+				error: 'restart never happened (stale)',
+			};
+		}
+	}
+	return state;
+}
+
+/** The stored state, reconciled against the version this process is running. */
+function reconcileStoredState(): UpdateState {
+	const state = readStateFile();
+	const next = reconcileAgainstVersion(state, currentVersion());
+	if (next !== state) writeStateFile(next);
 	return next;
+}
+
+/**
+ * After a restart the stored phase is stale: if the version now running is the one
+ * the upgrade was installing, it worked. Runs once per process.
+ */
+function reconcileState(): void {
+	if (reconciled) return;
+	reconciled = true;
+	reconcileStoredState();
+}
+
+export function readUpdateState(): UpdateState {
+	reconcileState();
+	// Every read re-checks: a restart that was scheduled and never happened has to
+	// expire even when the boot-time pass already ran (the upgrade can be started by
+	// this very process).
+	return reconcileStoredState();
 }
 
 /**
@@ -223,7 +254,7 @@ function expireStaleRestart(state: UpdateState): UpdateState {
  */
 export function reconcileUpdateStateOnStart(): void {
 	reconcileState();
-	expireStaleRestart(readStateFile());
+	reconcileStoredState();
 }
 
 export function writeUpdateState(patch: Partial<UpdateState>): UpdateState {
@@ -656,13 +687,13 @@ function installFromLabel(target: { spec: string; registry: string | null }): st
  * The install target follows the source that produced the version: a registry gets
  * `pkg@latest` (plus `--registry` for the mirror), GitHub gets the tagged commit.
  */
-export function startSelfUpdate(opts: { force?: boolean } = {}): {
+export async function startSelfUpdate(opts: { force?: boolean } = {}): Promise<{
 	latest: string | null;
 	source: UpdateSource;
 	proxy?: string;
 	/** Where this upgrade will fetch the package from, for the progress view. */
 	installFrom?: string;
-} {
+}> {
 	if (updateMode() !== 'npm' && opts.force !== true) {
 		// A linked install is a symlink into a checkout: installing the published
 		// package would silently stop using those sources. Refuse unless the caller
@@ -671,9 +702,31 @@ export function startSelfUpdate(opts: { force?: boolean } = {}): {
 			'self-update would replace a linked development install; pass force to install the published package instead',
 		);
 	}
+	// The version has to be known *here*, not remembered: a stale (or absent) probe used
+	// to leave `to: null` in the state file, and the check after the restart - which
+	// compares that target with the version now running - could never say "done". The
+	// install worked, the service restarted, and the UI stayed at "restarting" forever.
 	const recent = lastProbe && Date.now() - lastProbe.at < VERSION_REUSE_MS ? lastProbe : null;
-	const source: UpdateSource = recent?.source ?? 'npm';
-	const latest = recent?.latest ?? null;
+	let source: UpdateSource = recent?.source ?? 'npm';
+	let latest: string | null = recent?.latest ?? null;
+	if (!latest) {
+		const status = await checkUpdate();
+		if (!status.latest) {
+			// Nothing to install: fail loudly instead of writing a state file that cannot
+			// be reconciled later.
+			const detail = status.error || 'no update source answered';
+			const message = `could not determine the version to install (${detail})`;
+			writeUpdateState({ phase: 'failed', finishedAt: new Date().toISOString(), error: message });
+			try {
+				appendFileSync(updateLogFile(), `${message}\n`);
+			} catch {
+				/* the log is best effort */
+			}
+			throw new Error(message);
+		}
+		latest = status.latest;
+		source = status.source ?? 'npm';
+	}
 	const target = installTargetFor(source, latest);
 	const dataRoot = getDataRoot();
 	// Record the intent before anything runs: the UI polls this file, and the version

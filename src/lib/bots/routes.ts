@@ -77,12 +77,14 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	app.post('/api/system/update', userOnly(), async (c) => {
 		const body = await c.req.json().catch(() => ({})) as { force?: unknown };
 		try {
-			// Returns immediately; the upgrade runs detached and restarts the service.
+			// Returns as soon as the detached updater is started (it restarts the service);
+			// with no fresh version probe this awaits one, so the state file always knows
+			// what it is installing.
 			// `force` lets a linked install be replaced by the published package, which
 			// the UI only sends after its own confirmation.
 			// The response carries installFrom as well: the page shows where the upgrade
 			// is fetching from while it runs.
-			return c.json({ ok: true, ...startSelfUpdate({ force: body.force === true }) });
+			return c.json({ ok: true, ...(await startSelfUpdate({ force: body.force === true })) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
