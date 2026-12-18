@@ -34,7 +34,7 @@ bots 通道的会话、进程、资源全部落在 hub 自己的数据目录，�
 | D7 | 凭证 | 所有 bot **共享** `auth.json` / `models.json`（软链到 `/data/bots/shared/`） |
 | D8 | super bot | 可以**全权管理**子 bot（改模型/工具/停止/发消息）；**不能把子 bot 的权限模式提到超过自己**（要提权需开启 D9 的委托开关） |
 | D9 | 审批 | 所有审批进 **Needs-you 收件箱**；设置项"允许 super bot 代为批准"（**默认关**），开启后 super bot 必须**带理由**，人仍看到 Allow/Deny，**先答先得**，全程留痕 |
-| D10 | 深度/并发 | 嵌套深度默认 **4**（root=0，硬护栏，子 bot 不能自己抬高）；每项目并发上限 **8**（含排队）；`wait` 超时 **45s**（超时不取消子 bot） |
+| D10 | 深度/并发 | 嵌套深度默认 **4**（root=0，硬护栏，子 bot 不能自己抬高）；**无并发上限**（每项目不再设槽位，创建/恢复即启动）；`wait` 超时 **45s**（超时不取消子 bot） |
 | D11 | 默认工作区 | `shared`（复用项目 cwd）；`worktree` 可选（hub 自动 `git worktree add`，完成后可看 diff） |
 
 ---
@@ -255,7 +255,7 @@ bot_diff({ botId }) → { stat, patch? }
 护栏：
 
 - `depth >= 4` 拒绝 `bot_create`，提示"在当前 bot 内完成"
-- 每项目并发 > 8 时进入 `queued`
+- 无并发上限：`queued` 只表示「还没轮到启动」（创建/恢复后由 pump 立即拉起），不会因为同项目里已有其他 bot 而排队
 - `bot_stop` 级联（父 → 子 → 孙），与 T3 的 `assertStoppable` 同构
 - 子 bot 的 `runtimeMode` 不得超过父（D8）；提升需要显式的人为操作
 - 子 bot 启动时注入 **dispatch preamble**（`botId`/`taskId`/汇报方式/停止方式），否则它不知道要调 `bot_done`
@@ -316,7 +316,7 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 ## 12. 里程碑
 
 - **M0（单 bot 可用）**：模板/实例 CRUD、RPC 进程管理、聊天 UI、审批卡、session resume
-- **M1（编排最小闭环）**：MCP 编排工具（create/list/status/wait/stop/message/result）、父子分组 UI、深度与并发护栏
+- **M1（编排最小闭环）**：MCP 编排工具（create/list/status/wait/stop/message/result）、父子分组 UI、深度护栏
 - **M2（生产化）**：worktree 隔离 + diff/合并、Needs-you 收件箱 + 委托批准、事件日志回放、预算与告警
 
 ---
@@ -392,7 +392,7 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 | `TMUX_WEB_BOTS_PI_HOME` | 共享凭证的 Pi 配置目录（默认 `~/.pi/agent`），只软链 `auth.json`/`models.json` |
 | `TMUX_WEB_DATA_DIR` | 数据根（bots 目录在 `<data>/bots`） |
 
-已实现范围：模板/实例 CRUD、Pi RPC 会话、事件流（WS `/ws/bots/:id`）、审批、停止/恢复/删除、worktree 隔离、编排工具（create/list/status/message/wait/result/stop/approvals/approve）、深度 4 与每项目并发 8 的限制、成本为 0 的本地事件日志回放。
+已实现范围：模板/实例 CRUD、Pi RPC 会话、事件流（WS `/ws/bots/:id`）、审批、停止/恢复/删除、worktree 隔离、编排工具（create/list/status/message/wait/result/stop/approvals/approve）、深度 4 的限制（并发不设上限）、成本为 0 的本地事件日志回放。
 
 尚未实现（M2 剩余）：Needs-you 的"同类批量批准"、diff/合并 UI、预算告警、模板导入导出。
 

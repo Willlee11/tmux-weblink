@@ -25,7 +25,6 @@ import { TERMINAL_STATUSES } from './types.js';
 const MAX_DEPTH = 4;
 /** First paint of a chat: the newest few events, older pages load on demand. */
 const INITIAL_PAGE = 20;
-const MAX_CONCURRENT_PER_PROJECT = 8;
 /** How long to wait before the single retry when a parent cannot be woken. */
 const WAKE_RETRY_MS = 2000;
 /** Marks the lastError written by a failed wake, so it can be cleared again. */
@@ -43,6 +42,13 @@ const SPAWN_DISABLED = process.env.VITEST === 'true' || process.env.NODE_ENV ===
 
 /** How long a delivered prompt may take to turn into a run before we say something. */
 const PROMPT_START_GRACE_MS = 25_000;
+/**
+ * A sub-bot that has been running this long without reporting back gets the parent
+ * nudged to look at it - three times at most (10, 20 and 30 minutes), because after
+ * that the reminder is noise rather than help.
+ */
+const CHILD_NUDGE_MS = 10 * 60_000;
+const CHILD_NUDGE_MAX = 3;
 /** Watchdog thresholds for a run that produces nothing (silent hang). */
 const STALL_WATCH_INTERVAL_MS = 20_000;
 const STALL_WARN_MS = 120_000;
@@ -221,6 +227,8 @@ export class BotManager {
 	private stallWarned = new Set<string>();
 	/** Prompts accepted by pi but not followed by `agent_start` yet: at -> since when. */
 	private awaitingStart = new Map<string, number>();
+	/** Per running sub-bot: how often its parent has been nudged, and when it was last. */
+	private childNudges = new Map<string, { count: number; lastAt: number }>();
 	/**
 	 * Bots whose pending message was already re-sent once because pi never started on
 	 * it. Strictly one resend: a second silence is reported instead of retried again.
@@ -319,6 +327,20 @@ export class BotManager {
 				this.startRetried.delete(id);
 				continue;
 			}
+			// Already running (agent_start seen, or the status says so) - or inside a tool
+			// call, which is work in progress and not a missing start. Judging these would
+			// re-send a prompt the bot is busy with and report a working bot as broken.
+			// The stall watchdog handles the "running but silent" case separately.
+			if (
+				this.streaming.has(id) ||
+				inst.status === 'running' ||
+				inst.status === 'starting' ||
+				(this.runningTools.get(id)?.size ?? 0) > 0
+			) {
+				this.awaitingStart.delete(id);
+				this.startRetried.delete(id);
+				continue;
+			}
 			if (now - at < PROMPT_START_GRACE_MS) continue;
 			const pending = inst.pendingMessage;
 			if (pending && !this.startRetried.has(id)) {
@@ -371,6 +393,7 @@ export class BotManager {
 	private checkStalls(): void {
 		this.checkAwaitingStart();
 		const now = Date.now();
+		this.checkChildNudges(now);
 		for (const inst of this.store.listInstances()) {
 			if (inst.status !== 'running') {
 				this.stallWarned.delete(inst.id);
@@ -402,6 +425,67 @@ export class BotManager {
 				});
 			}
 		}
+	}
+
+	/**
+	 * A sub-bot that runs for a long time in silence: nudge its parent to check on it.
+	 *
+	 * Long runs are normal (a big refactor, a slow test suite), but a parent that handed
+	 * over a task and heard nothing has no way to tell "working" from "wedged". Every
+	 * CHILD_NUDGE_MS of running is one steer, three at most; the completion notice is
+	 * unaffected, and the count resets only when the child leaves `running` - not when
+	 * the parent looks at it, or the parent's own bot_status would restart the loop.
+	 */
+	checkChildNudges(now: number): void {
+		for (const inst of this.store.listInstances()) {
+			if (!inst.parentBotId || inst.status !== 'running') {
+				// Not a running sub-bot any more: forget the count so its next run starts
+				// from zero. (A finished child is reported by notifyParentOfChild as before;
+				// nothing here changes that.)
+				this.childNudges.delete(inst.id);
+				continue;
+			}
+			const rec = this.childNudges.get(inst.id) ?? { count: 0, lastAt: now };
+			if (now - rec.lastAt < CHILD_NUDGE_MS) {
+				// First sighting starts the clock; keep the record so the next tick measures
+				// from here.
+				if (!this.childNudges.has(inst.id)) this.childNudges.set(inst.id, rec);
+				continue;
+			}
+			if (rec.count >= CHILD_NUDGE_MAX) continue;
+			// Same skip rules as a completion notice: a parent that is gone, finished or
+			// being stopped has nobody to tell.
+			const parent = this.store.getInstance(inst.parentBotId);
+			if (
+				!parent ||
+				['failed', 'cancelled'].includes(parent.status) ||
+				this.stopping.has(inst.parentBotId)
+			)
+				continue;
+			const minutes = Math.round((now - rec.lastAt) / 60_000);
+			const text = `Child "${inst.title}" has been running for ${minutes} minutes with no report. Check it (bot_status / bot_message) or stop it if it looks stuck.`;
+			// Counted at the moment of sending: the cap is about how often the parent is
+			// pestered, and a wake that fails is reported on the parent (see nudgeParent),
+			// not retried on every tick.
+			rec.count += 1;
+			rec.lastAt = now;
+			this.childNudges.set(inst.id, rec);
+			this.nudgeParent(inst.parentBotId, text);
+		}
+	}
+
+	/** Deliver a "go look at your sub-bot" steer, with the same failure reporting as a
+	 * completion notice: a wake nobody sees is the bug that put this here. */
+	private nudgeParent(parentId: string, text: string): void {
+		void (async () => {
+			try {
+				await this.ensureRuntime(parentId);
+				await this.deliver(parentId, text, 'steer');
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this.reportWakeFailure(parentId, message);
+			}
+		})();
 	}
 
 	// ── templates ───────────────────────────────────────────────────────────
@@ -551,18 +635,18 @@ export class BotManager {
 		return inst;
 	}
 
-	private activeInProject(projectPath: string): number {
-		return this.store
-			.listInstances()
-			.filter((inst) => inst.projectPath === projectPath && !TERMINAL_STATUSES.includes(inst.status) && inst.status !== 'queued')
-			.length;
-	}
-
-	/** Start queued bots while each project still has a free slot. */
+	/**
+	 * Start every queued bot.
+	 *
+	 * There is no per-project concurrency limit: a bot waiting for input, a stale one or
+	 * one waiting for the user must never hold a slot, and a hard cap turned a busy
+	 * project into a dead end - new bots stayed `queued` and their messages went nowhere.
+	 * A bot now starts the moment it is created (or resumed); the reader decides how many
+	 * of them actually run by creating that many.
+	 */
 	pump(): void {
 		for (const inst of this.store.listInstances()) {
 			if (inst.status !== 'queued') continue;
-			if (this.activeInProject(inst.projectPath) >= MAX_CONCURRENT_PER_PROJECT) continue;
 			this.start(inst);
 		}
 	}
@@ -676,17 +760,26 @@ export class BotManager {
 		this.lastActivity.set(botId, Date.now());
 		this.stallWarned.delete(botId);
 		switch (type) {
-			case 'agent_start':
+			case 'agent_start': {
 				// The run really began: the pending message has been consumed and needs no
 				// resend, and the "never started" clock stops.
 				this.awaitingStart.delete(botId);
 				this.startRetried.delete(botId);
 				this.clearPendingMessage(botId);
+				// A bot that is running is not broken: whatever the last attempt recorded
+				// (a wake that failed, a "never started" warning) is stale now, and leaving
+				// it there keeps the chat looking failed after it recovered.
+				const started = this.store.getInstance(botId);
+				if (started?.lastError) {
+					started.lastError = undefined;
+					this.store.saveInstance(started);
+				}
 				this.streaming.add(botId);
 				this.tracker(botId).agentStart();
 				this.sendLiveTelemetry(botId, at, true);
 				this.setStatus(botId, 'running');
 				break;
+			}
 			case 'agent_end':
 				break;
 			case 'turn_start':
@@ -1149,8 +1242,8 @@ export class BotManager {
 
 	/**
 	 * Accept a message for a bot. Returns `queued: true` when no runtime is available
-	 * yet (the bot is waiting behind others in its project): the message is stored on
-	 * the instance and delivered by the start timer, which is accepted, not a failure.
+	 * yet (the bot has not finished starting): the message is stored on the instance and
+	 * delivered by the start timer, which is accepted, not a failure.
 	 */
 	async input(
 		id: string,
@@ -1169,8 +1262,8 @@ export class BotManager {
 		try {
 			await this.ensureRuntime(id);
 		} catch (error) {
-			// A bot that failed to start is a real error; one that is simply waiting for
-			// a slot has not failed, and the message below is still delivered later.
+			// A bot that failed to start is a real error; one that is still on its way up
+			// has not failed, and the message below is still delivered later.
 			const state = this.store.getInstance(id);
 			if (!state || TERMINAL_STATUSES.includes(state.status)) throw error;
 			queued = true;
@@ -1192,21 +1285,38 @@ export class BotManager {
 			// the ready timer replays it once the bot actually starts.
 			return { queued: true };
 		}
+		// Accepted is not started: pi can drop a prompt that arrives while it is still
+		// coming up, and nothing would pick it up again - which is why a user's first
+		// message used to vanish and the second one worked. The clock has to start
+		// *before* the prompt is handed over, not after: pi can emit agent_start while the
+		// request is still in flight, and an agent_start that arrives first has nothing to
+		// clear (the entry is written afterwards and then never cleared, so a run that is
+		// working perfectly is announced as "never started" 25 seconds later).
+		this.markAwaitingStart(id);
 		try {
 			await this.deliver(id, text, mode, images);
-			// Accepted is not started: pi can drop a prompt that arrives while it is still
-			// coming up, and then nothing would ever pick this message up again - which is
-			// why a user's first message used to vanish and the second one worked. Keep the
-			// message as pending so the start watch can hand it over once more, and let
-			// agent_start be the proof that it was consumed.
-			this.awaitingStart.set(id, Date.now());
 		} catch (error) {
 			// The caller was told it failed and can retry; keeping it around would make
 			// the next start deliver a message the user believes was rejected.
+			this.awaitingStart.delete(id);
 			this.clearPendingMessage(id);
 			throw error;
 		}
 		return { queued: false };
+	}
+
+	/**
+	 * Arm the "did pi actually run this?" clock.
+	 *
+	 * Guarded because the same path runs on both sides of the exchange: if the run has
+	 * already begun (agent_start arrived while the prompt was in flight), arming it now
+	 * would leave an entry no event can clear.
+	 */
+	private markAwaitingStart(id: string): void {
+		if (this.streaming.has(id)) return;
+		const inst = this.store.getInstance(id);
+		if (inst && (inst.status === 'running' || inst.status === 'starting')) return;
+		this.awaitingStart.set(id, Date.now());
 	}
 
 	/** Forget the message that was waiting to be handed to pi. */
@@ -1261,7 +1371,7 @@ export class BotManager {
 		const status = this.store.getInstance(id)?.status;
 		throw new Error(
 			status === 'queued'
-				? 'bot is queued behind other bots in this project; send again once it starts'
+				? 'the bot is still queued; send again once it starts'
 				: 'bot is still starting; send again in a moment',
 		);
 	}
@@ -1289,15 +1399,16 @@ export class BotManager {
 		try {
 			await rpc.request(command, 30_000);
 			// Accepted, but pi may still refuse to run it (unsupported images, quota,
-			// provider error). Watch for the run actually starting.
-			this.awaitingStart.set(id, Date.now());
+			// provider error). Watch for the run actually starting - guarded, because
+			// agent_start may already have arrived and cleared it.
+			this.markAwaitingStart(id);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			// Our status can lag behind the agent; treat the "already streaming"
 			// rejection as a retryable steer instead of dropping the message.
 			if (!command.streamingBehavior && /stream/i.test(message)) {
 				await rpc.request({ ...command, streamingBehavior: 'steer' }, 30_000);
-				this.awaitingStart.set(id, Date.now());
+				this.markAwaitingStart(id);
 				return;
 			}
 			throw error;
@@ -1434,6 +1545,7 @@ export class BotManager {
 		this.streaming.delete(id);
 		this.awaitingStart.delete(id);
 		this.startRetried.delete(id);
+		this.childNudges.delete(id);
 		this.clearQueueState(id);
 		this.expireApprovals(id, 'The bot was stopped before this was answered.');
 		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
@@ -1937,6 +2049,7 @@ export class BotManager {
 		this.streaming.delete(id);
 		this.awaitingStart.delete(id);
 		this.startRetried.delete(id);
+		this.childNudges.delete(id);
 		this.expireApprovals(id, 'The bot was deleted before this was answered.');
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);
@@ -2146,6 +2259,9 @@ export class BotManager {
 		const inst = this.store.getInstance(id);
 		if (!inst) return;
 		const finished = TERMINAL_STATUSES.includes(status) && !TERMINAL_STATUSES.includes(inst.status);
+		// The nudge count belongs to one run: leaving `running` (done, failed, stopped,
+		// idle, stale, waiting for the user) resets it, so a later task gets its own three.
+		if (status !== 'running') this.childNudges.delete(id);
 		inst.status = status;
 		if (error) inst.lastError = error;
 		this.store.saveInstance(inst);
@@ -2211,4 +2327,4 @@ export function shutdownBots(): void {
 	manager?.shutdown();
 }
 
-export { MAX_DEPTH, MAX_CONCURRENT_PER_PROJECT, READONLY_TOOLS, ORCHESTRATION_TOOLS, THINKING_LEVELS };
+export { MAX_DEPTH, READONLY_TOOLS, ORCHESTRATION_TOOLS, THINKING_LEVELS };

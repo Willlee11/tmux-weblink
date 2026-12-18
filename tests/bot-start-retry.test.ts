@@ -66,9 +66,6 @@ describe('start watch after a delivered prompt', () => {
 		manager = new BotManager(0);
 	});
 
-	afterAll(() => {
-		rmSync(root, { recursive: true, force: true });
-	});
 
 	it('keeps the message pending and re-sends it once when pi never starts', async () => {
 		const inst = makeInstance();
@@ -198,5 +195,119 @@ describe('start watch after a delivered prompt', () => {
 		// Nothing to deliver to: the pending message stays for the next real start.
 		expect(manager.getBot(inst.id).pendingMessage?.text).toBe('orphan');
 		expect(notices(manager, inst.id).filter((n) => n.level === 'warn')).toHaveLength(0);
+	});
+});
+
+describe('a run that started is never mistaken for a missing one', () => {
+	let manager: any;
+
+	beforeEach(() => {
+		manager = new BotManager(0);
+	});
+
+	it('does not re-send when agent_start arrives while the prompt is in flight', async () => {
+		// The real sequence that produced "the bot accepted the message but never started":
+		// pi emits agent_start while the prompt request is still returning. Arming the clock
+		// only afterwards left an entry that no event could clear - except 25 seconds later,
+		// when it fired and re-sent a prompt the bot was in the middle of running.
+		const inst = makeInstance();
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		manager.runtimes.set(inst.id, {
+			isAlive: () => true,
+			request: (command: Command): Promise<Record<string, unknown>> => {
+				calls.push(command);
+				// agent_start lands before the request resolves.
+				if (command.type === 'prompt') manager.handleEvent(inst.id, { type: 'agent_start' });
+				return Promise.resolve({ success: true });
+			},
+		});
+
+		await manager.input(inst.id, 'do the thing');
+		expect(manager.awaitingStart.has(inst.id)).toBe(false);
+
+		// Well past the grace period: nothing to re-send, nothing to warn about.
+		expireGrace(manager, inst.id);
+		manager.checkAwaitingStart();
+		await wait(50);
+		expect(calls).toHaveLength(1);
+		expect(notices(manager, inst.id).filter((n) => n.level === 'warn')).toHaveLength(0);
+	});
+
+	it('skips the watch while the bot is streaming, running or inside a tool call', async () => {
+		for (const how of ['streaming', 'status-running', 'tool-running'] as const) {
+			manager = new BotManager(0);
+			const inst = makeInstance();
+			manager.store.saveInstance(inst);
+			const calls: Command[] = [];
+			attachRuntime(manager, inst.id, calls);
+			await manager.input(inst.id, 'a long one');
+			expect(calls).toHaveLength(1);
+
+			// The bot is visibly working - just not through an agent_start we recorded.
+			if (how === 'streaming') manager.streaming.add(inst.id);
+			else if (how === 'status-running') manager.setStatus(inst.id, 'running');
+			else manager.runningTools.set(inst.id, new Set(['call-1']));
+
+			expireGrace(manager, inst.id);
+			manager.checkAwaitingStart();
+			await wait(50);
+
+			expect(calls, how).toHaveLength(1);
+			expect(manager.awaitingStart.has(inst.id), how).toBe(false);
+			expect(notices(manager, inst.id).filter((n) => n.level === 'warn'), how).toHaveLength(0);
+		}
+	});
+
+	it('still re-sends once when the bot really is idle and never started', async () => {
+		const inst = makeInstance();
+		manager.store.saveInstance(inst);
+		const calls: Command[] = [];
+		attachRuntime(manager, inst.id, calls);
+
+		await manager.input(inst.id, 'dropped');
+		expireGrace(manager, inst.id);
+		manager.checkAwaitingStart();
+		await wait(50);
+
+		// The safety net is intact: one resend, then the silence is reported.
+		expect(calls).toHaveLength(2);
+		expireGrace(manager, inst.id);
+		manager.checkAwaitingStart();
+		await wait(50);
+		expect(notices(manager, inst.id).filter((n) => n.level === 'warn')).toHaveLength(1);
+	});
+});
+
+afterAll(() => {
+	rmSync(root, { recursive: true, force: true });
+});
+
+describe('agent_start clears the recorded failure', () => {
+	let manager: any;
+
+	beforeEach(() => {
+		manager = new BotManager(0);
+	});
+
+	it('drops a stale lastError once a run really begins', async () => {
+		// A "never started" warning (or a wake that failed) is history as soon as the bot
+		// is running again; leaving it in place keeps the chat looking broken.
+		const inst = makeInstance();
+		manager.store.saveInstance({ ...inst, lastError: 'The bot accepted the message but never started (tried twice).' });
+		const calls: Command[] = [];
+		attachRuntime(manager, inst.id, calls);
+
+		manager.handleEvent(inst.id, { type: 'agent_start' });
+
+		expect(manager.getBot(inst.id).lastError).toBeUndefined();
+		expect(manager.getBot(inst.id).status).toBe('running');
+	});
+
+	it('does not touch an instance that has no error', () => {
+		const inst = makeInstance();
+		manager.store.saveInstance(inst);
+		manager.handleEvent(inst.id, { type: 'agent_start' });
+		expect(manager.getBot(inst.id).lastError).toBeUndefined();
 	});
 });
