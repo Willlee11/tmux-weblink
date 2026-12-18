@@ -151,6 +151,13 @@ export type BotEvent =
 			durationMs?: number;
 			at: string;
 	  }
+	/**
+	 * A tool call being written by the model: `start` when it is named and its arguments
+	 * begin streaming, `end` when the arguments are complete. Both arrive before the
+	 * `tool` event (tool_execution_start) that actually runs it, so the client can put a
+	 * card on screen while the arguments are still being generated.
+	 */
+	| { type: 'toolcall'; phase: 'start' | 'end'; callId: string; name?: string; contentIndex?: number; at: string }
 	| { type: 'approval'; approval: Approval; at: string }
 	| { type: 'notice'; level: 'info' | 'warn' | 'error'; text: string; at: string }
 	/** `images` are stored uploads (served from /api/bots/:id/uploads/). */

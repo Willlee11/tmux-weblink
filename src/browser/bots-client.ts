@@ -45,7 +45,16 @@ type ToolItem = {
 	output?: string;
 	isError?: boolean;
 	durationMs?: number;
+	/**
+	 * `generating` while the model is still writing the call's arguments (announced by a
+	 * `toolcall` frame, before the tool itself runs), then `start` / `update` / `end` from
+	 * the tool events.
+	 */
 	phase: string;
+	/** Characters of arguments streamed so far, shown while generating. */
+	argsChars?: number;
+	/** The argument stream closed (`toolcall` end) but the tool has not started yet. */
+	argsDone?: boolean;
 	/** Epoch ms of the first `start` event; drives the live timer. */
 	startedAt?: number;
 };
@@ -62,6 +71,7 @@ import { formatDuration, splitLines } from './format.js';
 import { clearLastView, saveLastView } from './last-view.js';
 import { botStatusColor } from './status-colors.js';
 import { followAfterScroll } from './scroll-follow.js';
+import { addToolArgsChars, applyToolCallFrame, applyToolEvent, dropGeneratingTools, shortArgsCount } from './tool-call-items.js';
 import type {
 	BotInstance,
 	BotStatus,
@@ -2184,6 +2194,9 @@ type Snapshot = {
 	durationMs?: number;
 	decided?: string;
 	approvalState?: string;
+	/** Argument count / completion for a tool call the model is still writing. */
+	argsChars?: number;
+	argsDone?: boolean;
 };
 
 function snapshotOf(item: Item): Snapshot {
@@ -2191,7 +2204,14 @@ function snapshotOf(item: Item): Snapshot {
 		case 'assistant':
 			return { text: item.text, thinking: item.thinking };
 		case 'tool':
-			return { phase: item.phase, output: item.output, error: item.isError, durationMs: item.durationMs };
+			return {
+				phase: item.phase,
+				output: item.output,
+				error: item.isError,
+				durationMs: item.durationMs,
+				argsChars: item.argsChars,
+				argsDone: item.argsDone,
+			};
 		case 'approval':
 			return { decided: item.decided, approvalState: item.approval.state };
 		default:
@@ -2207,6 +2227,8 @@ function snapshotChanged(before: Snapshot, after: Snapshot): boolean {
 		before.output !== after.output ||
 		before.error !== after.error ||
 		before.durationMs !== after.durationMs ||
+		before.argsChars !== after.argsChars ||
+		before.argsDone !== after.argsDone ||
 		before.decided !== after.decided ||
 		before.approvalState !== after.approvalState
 	);
@@ -2817,6 +2839,9 @@ function botIsLive(): boolean {
 
 function renderTool(item: ToolItem): HTMLElement {
 	const running = item.phase !== 'end';
+	// The model is still writing this call's arguments: no args yet, no duration to show
+	// (the clock that matters is the tool's own run, which has not begun).
+	const generating = item.phase === 'generating';
 	// Only a live run gets a ticking counter; a replayed transcript from a paused
 	// bot shows the elapsed time frozen instead of counting up forever.
 	const ticking = running && botIsLive();
@@ -2837,6 +2862,15 @@ function renderTool(item: ToolItem): HTMLElement {
 	}
 	const name = el('span', 'bv-tool-name', item.name);
 	summary.appendChild(name);
+	if (generating) {
+		// The card exists from the moment the model names the call, so a long argument
+		// stream (a bot_message with thousands of characters) shows something moving
+		// instead of a transcript that sits still until the tool runs.
+		summary.appendChild(el('span', 'bv-tool-phase', item.argsDone ? 'arguments ready' : 'generating arguments…'));
+		if (item.argsChars) summary.appendChild(el('span', 'bv-tool-meta', shortArgsCount(item.argsChars)));
+		card.appendChild(summary);
+		return card;
+	}
 	if (running) summary.appendChild(el('span', 'bv-tool-phase', item.phase));
 	if (item.isError) summary.appendChild(el('span', 'bv-tool-error', 'error'));
 	const elapsed =
@@ -3050,6 +3084,8 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 			if (next && ['completed', 'failed', 'cancelled', 'stale'].includes(next)) {
 				state.queues.delete(botId);
 				refreshQueue();
+				// The run is over: a card still "generating" will never become a tool.
+				if (dropGeneratingTools(items)) state.items.set(botId, items);
 			}
 			// The run ending also folds the last thinking block.
 			scheduleRender();
@@ -3072,6 +3108,11 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 		} else {
 			items.push({ kind: 'assistant', text, thinking });
 		}
+		// The message is finished. With no tool call in it, any card left in the
+		// "generating" state is a leftover (the turn stopped before the tool ran).
+		if (event.partial !== true && message.stopReason !== 'toolUse') {
+			dropGeneratingTools(items);
+		}
 		state.items.set(botId, items);
 		if (!silent) scheduleRender();
 	} else if (type === 'delta') {
@@ -3086,34 +3127,39 @@ function handleEvent(event: Record<string, unknown>, silent = false): void {
 			if (kind === 'text') last.text += delta;
 			else if (kind === 'thinking') last.thinking += delta;
 		}
+		// Arguments of the call the model is writing: counted on the card the toolcall
+		// frame already put there (the most recent one still generating).
+		if (kind === 'tool-args') addToolArgsChars(items, delta.length);
+		state.items.set(botId, items);
+		if (!silent) scheduleRender();
+	} else if (type === 'toolcall') {
+		// The model has named a tool call and is writing its arguments. Put the card on
+		// screen now: without it the transcript sits still for as long as the arguments
+		// take (seconds, for a bot_message), and the tool only shows up once it is done.
+		applyToolCallFrame(items, {
+			phase: String(event.phase || 'start'),
+			callId: String(event.callId || ''),
+			name: typeof event.name === 'string' ? event.name : undefined,
+			at: typeof event.at === 'string' ? Date.parse(event.at) : undefined,
+		});
 		state.items.set(botId, items);
 		if (!silent) scheduleRender();
 	} else if (type === 'tool') {
-		const callId = String(event.callId || '');
-		const existing = items.find((item): item is ToolItem => item.kind === 'tool' && item.callId === callId);
 		const phase = String(event.phase || 'start');
-		const startedAt = typeof event.at === 'string' ? Date.parse(event.at) : Date.now();
-		if (existing) {
-			existing.phase = phase;
-			if (phase === 'start' && Number.isFinite(startedAt)) existing.startedAt = startedAt;
-			if (phase === 'update' && event.output) existing.output = String(event.output);
-			if (phase === 'end') {
-				if (event.output) existing.output = String(event.output);
-				existing.isError = event.isError === true;
-				if (typeof event.durationMs === 'number') existing.durationMs = event.durationMs;
-			}
-		} else {
-			items.push({
-				kind: 'tool',
-				callId,
-				startedAt: Number.isFinite(startedAt) ? startedAt : Date.now(),
-				name: String(event.name || 'tool'),
-				args: event.args,
-				output: event.output ? String(event.output) : undefined,
-				isError: event.isError === true,
-				durationMs: typeof event.durationMs === 'number' ? event.durationMs : undefined,
-				phase,
-			});
+		// A card created for the argument stream (same callId) is taken over here, never
+		// duplicated, and the tool's own clock starts at the real start.
+		const tool = applyToolEvent(items, {
+			phase,
+			callId: String(event.callId || ''),
+			name: String(event.name || 'tool'),
+			args: event.args,
+			at: typeof event.at === 'string' ? Date.parse(event.at) : undefined,
+		});
+		if (phase === 'update' && event.output) tool.output = String(event.output);
+		if (phase === 'end') {
+			if (event.output) tool.output = String(event.output);
+			tool.isError = event.isError === true;
+			if (typeof event.durationMs === 'number') tool.durationMs = event.durationMs;
 		}
 		state.items.set(botId, items);
 		if (!silent) scheduleRender();

@@ -886,6 +886,26 @@ export class BotManager {
 			case 'message_update': {
 				const update = raw.assistantMessageEvent as Record<string, unknown> | undefined;
 				if (!update) break;
+				// A tool call is written before it runs: pi announces it when its arguments
+				// start streaming (`toolcall_start`), streams them (`toolcall_delta`) and
+				// closes them (`toolcall_end`), all before `tool_execution_start`. Mapping
+				// only the deltas meant the UI had nothing to show for seconds of argument
+				// generation - the model looked stalled. These two frames let the card
+				// appear when the call is first named.
+				if (update.type === 'toolcall_start' || update.type === 'toolcall_end') {
+					const started = update.type === 'toolcall_start';
+					const complete = update.toolCall as Record<string, unknown> | undefined;
+					const callId = String((started ? update.id : complete?.id ?? update.id) || '');
+					this.broadcast(botId, {
+						type: 'toolcall',
+						phase: started ? 'start' : 'end',
+						callId,
+						...(started ? { name: String(update.toolName || 'tool') } : {}),
+						contentIndex: typeof update.contentIndex === 'number' ? update.contentIndex : undefined,
+						at,
+					});
+					break;
+				}
 				const kind =
 					update.type === 'text_delta'
 						? 'text'
