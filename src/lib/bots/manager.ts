@@ -230,6 +230,14 @@ export class BotManager {
 	/** Per running sub-bot: how often its parent has been nudged, and when it was last. */
 	private childNudges = new Map<string, { count: number; lastAt: number }>();
 	/**
+	 * How the last assistant message ended, straight from pi: `stopReason` is one of
+	 * stop / toolUse / length / error / aborted, and an error carries `errorMessage`.
+	 * Without this a turn that died on an upstream error settled as "completed" and the
+	 * parent was told the work was done.
+	 */
+	private lastStopReason = new Map<string, string>();
+	private lastStopMessage = new Map<string, string>();
+	/**
 	 * Bots whose pending message was already re-sent once because pi never started on
 	 * it. Strictly one resend: a second silence is reported instead of retried again.
 	 */
@@ -771,6 +779,10 @@ export class BotManager {
 				this.awaitingStart.delete(botId);
 				this.startRetried.delete(botId);
 				this.clearPendingMessage(botId);
+				// A new run: the verdict of the previous one (an error, a truncated answer)
+				// must not decide this one's outcome.
+				this.lastStopReason.delete(botId);
+				this.lastStopMessage.delete(botId);
 				// A bot that is running is not broken: whatever the last attempt recorded
 				// (a wake that failed, a "never started" warning) is stale now, and leaving
 				// it there keeps the chat looking failed after it recovered.
@@ -804,15 +816,39 @@ export class BotManager {
 				}
 				break;
 			}
-			case 'agent_settled':
+			case 'agent_settled': {
 				this.partialText.delete(botId);
 				this.tracker(botId).agentSettled();
 				this.broadcast(botId, { type: 'telemetry', live: null, at });
 				this.streaming.delete(botId);
 				// The run is over, so anything still listed as queued was dropped.
 				this.clearQueueState(botId);
-				this.setStatus(botId, raw.aborted === true ? 'cancelled' : 'completed');
+				const stopReason = this.lastStopReason.get(botId);
+				const stopMessage = this.lastStopMessage.get(botId);
+				this.lastStopReason.delete(botId);
+				this.lastStopMessage.delete(botId);
+				if (raw.aborted === true) {
+					this.setStatus(botId, 'cancelled');
+				} else if (stopReason === 'error' || stopMessage) {
+					// The turn ended in an error (an upstream stream stall, a timeout): it
+					// failed, and the parent must hear that instead of "completed".
+					this.setStatus(botId, 'failed', stopMessage || 'the run ended with an error');
+				} else {
+					if (stopReason === 'length') {
+						// Completed, but the answer was cut off mid-sentence: say so out loud
+						// and keep it on the bot, or it reads as a finished reply.
+						const text = 'The response hit the output limit and may be incomplete';
+						this.emit(botId, { type: 'notice', level: 'warn', text, at });
+						const cut = this.store.getInstance(botId);
+						if (cut) {
+							cut.lastError = text;
+							this.store.saveInstance(cut);
+						}
+					}
+					this.setStatus(botId, 'completed');
+				}
 				break;
+			}
 			case 'message_start':
 				this.tracker(botId).messageStart();
 				this.partialText.delete(botId);
@@ -821,6 +857,12 @@ export class BotManager {
 				const message = raw.message as Record<string, unknown> | undefined;
 				if (message?.role === 'assistant') {
 					this.partialText.delete(botId);
+					// Why this message ended. Kept until the run settles (or the next run
+					// starts): agent_settled is a separate event with no verdict of its own.
+					if (typeof message.stopReason === 'string') this.lastStopReason.set(botId, message.stopReason);
+					if (typeof message.errorMessage === 'string' && message.errorMessage.trim()) {
+						this.lastStopMessage.set(botId, message.errorMessage.trim());
+					}
 					if (typeof message.provider === 'string' && typeof message.model === 'string') {
 						this.activeModel.set(botId, { provider: message.provider, id: message.model });
 					}
@@ -1534,6 +1576,8 @@ export class BotManager {
 		this.queues.clear();
 		this.awaitingStart.clear();
 		this.startRetried.clear();
+		this.lastStopReason.clear();
+		this.lastStopMessage.clear();
 	}
 
 	/** Replace what the bot is currently working on (an empty string clears it). */
@@ -1883,6 +1927,8 @@ export class BotManager {
 			this.awaitingStart.delete(id);
 			this.startRetried.delete(id);
 			this.childNudges.delete(id);
+			this.lastStopReason.delete(id);
+			this.lastStopMessage.delete(id);
 			this.runtimes.delete(id);
 			this.streaming.delete(id);
 			if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
@@ -2080,6 +2126,8 @@ export class BotManager {
 		this.awaitingStart.delete(id);
 		this.startRetried.delete(id);
 		this.childNudges.delete(id);
+		this.lastStopReason.delete(id);
+		this.lastStopMessage.delete(id);
 		this.expireApprovals(id, 'The bot was deleted before this was answered.');
 		this.store.deleteInstance(id);
 		this.approvals.delete(id);
