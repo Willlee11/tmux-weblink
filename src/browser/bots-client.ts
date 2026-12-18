@@ -61,6 +61,7 @@ import { createMarkdownRenderer } from './markdown.js';
 import { formatDuration, splitLines } from './format.js';
 import { clearLastView, saveLastView } from './last-view.js';
 import { botStatusColor } from './status-colors.js';
+import { followAfterScroll } from './scroll-follow.js';
 import type {
 	BotInstance,
 	BotStatus,
@@ -132,6 +133,12 @@ let healingTranscript = false;
 const healAttempts = new Map<string, number>();
 /** False once the reader scrolls up; streaming must not yank them back down. */
 let stickToBottom = true;
+/**
+ * The scrollTop we last set ourselves (or -1 when we have not scrolled this view yet).
+ * A scroll that ends up at or below it is our own follow, not the reader leaving the
+ * tail - see followAfterScroll().
+ */
+let lastFollowTop = -1;
 /** First paint requests only the newest few events; older pages load on demand. */
 const INITIAL_PAGE = 20;
 /** Size of one page when the reader drags back past the beginning. */
@@ -1164,24 +1171,32 @@ function buildView(): void {
 	jump.onclick = () => {
 		stickToBottom = true;
 		messages.scrollTop = messages.scrollHeight;
+		lastFollowTop = messages.scrollTop;
 		jump.hidden = true;
 	};
 	// Follow the tail unless the reader scrolled up: forcing the view back to the
 	// bottom while a reply streams made the transcript impossible to read.
 	const syncFollow = (): void => {
-		stickToBottom = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 48;
+		stickToBottom = followAfterScroll({
+			scrollTop: messages.scrollTop,
+			lastFollowTop,
+			scrollHeight: messages.scrollHeight,
+			clientHeight: messages.clientHeight,
+		});
 		jump.hidden = stickToBottom;
 		// Dragging back to the very beginning pulls in the next page of history, but
 		// only after the reader actually scrolled up: a one-screen chat also sits at 0.
 		if (userScrolledUp && messages.scrollTop < 40) loadEarlierPage();
 	};
 	messages.addEventListener('scroll', syncFollow, { passive: true });
-	// A drag or a wheel is the reader taking over: stop following at once rather
-	// than fighting the gesture until it passes the threshold.
+	// A drag or a wheel is the reader taking over - but only an actual scroll away from
+	// the tail says so. Turning follow off on the gesture itself (even a wheel down, or a
+	// touch that never moved) is how a live transcript stopped updating: the new content
+	// went below the fold and stayed there. The scroll event right behind the gesture
+	// decides, using the anchor we set.
 	messages.addEventListener(
 		'touchmove',
 		() => {
-			stickToBottom = false;
 			userScrolledUp = true;
 			jump.hidden = messages.scrollHeight - messages.clientHeight < 1;
 		},
@@ -1190,7 +1205,6 @@ function buildView(): void {
 	messages.addEventListener(
 		'wheel',
 		(event) => {
-			stickToBottom = false;
 			if (event.deltaY < 0) userScrolledUp = true;
 		},
 		{ passive: true },
@@ -1788,6 +1802,7 @@ function closeBot(): void {
 	loadingEarlier = false;
 	userScrolledUp = false;
 	stickToBottom = true;
+	lastFollowTop = -1;
 	syncBotsViewport();
 	const view = document.getElementById('bots-view');
 	if (view) view.hidden = true;
@@ -2434,6 +2449,10 @@ function renderTranscript(): void {
 		});
 		restoreOpenDetails(box, open);
 	} else {
+		// Appending into a box that still holds the empty state (or the previous bot's
+		// transcript, when openBot reset renderedItems) would leave that stale content
+		// sitting above the real messages - and it is the visible part after a follow.
+		if (renderedItems.length === 0) box.textContent = '';
 		for (let index = renderedItems.length; index < items.length; index++) {
 			const item = items[index];
 			const node = renderItem(item);
@@ -2461,7 +2480,12 @@ function renderTranscript(): void {
 	}
 	renderLoadMoreRow(box);
 	syncThinkingOpen(box, botIsLive());
-	if (follow) box.scrollTop = box.scrollHeight;
+	if (follow) {
+		box.scrollTop = box.scrollHeight;
+		// Our own anchor: the scroll event this triggers must not be read as the reader
+		// scrolling away from the tail (see followAfterScroll).
+		lastFollowTop = box.scrollTop;
+	}
 	ensureToolTimer();
 }
 
