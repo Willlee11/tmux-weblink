@@ -1050,33 +1050,33 @@ function buildView(): void {
 	const resume = menuItem('', 'refresh', 'Resume bot', () =>
 		withActive((id) => api(`/api/bots/${id}/resume`, { method: 'POST' }).then(() => refresh(true))),
 	);
-	// The endpoint stops the whole tree (cascade defaults to true), so the label says
-	// so: "Stop run" read like it only ended the current turn.
-	// This one is destructive (cascade=true), so it asks first and reports after.
-	const stop = menuItem('', 'stop', 'Stop bot + sub-bots', () => {
+	// Aborting is the only way to stop work (there is no "stop" any more): it interrupts
+	// the current turn and leaves the bot alive, so this one asks first only because it
+	// cascades to the sub-bots - their running turns are interrupted too.
+	const stop = menuItem('', 'stop', 'Abort bot + sub-bots', () => {
 		const id = state.activeId;
 		if (!id) return;
 		const kids = state.bots.filter((bot) => bot.parentBotId === id).length;
 		const question =
 			kids > 0
-				? `Stop this bot and ${kids} sub-bot${kids === 1 ? '' : 's'}? Running work in all of them is lost.`
-				: 'Stop this bot? Running work is lost.';
+				? `Abort this bot and ${kids} sub-bot${kids === 1 ? '' : 's'}? Running turns in all of them are interrupted (sessions and history stay).`
+				: 'Abort this bot? The running turn is interrupted (session and history stay).';
 		if (!confirm(question)) return;
-		void api(`/api/bots/${id}/stop`, { method: 'POST' })
+		void api(`/api/bots/${id}/abort`, { method: 'POST', body: JSON.stringify({ cascade: true }) })
 			.then(() => {
 				pushItem({
 					kind: 'notice',
 					level: 'warn',
-					text: kids > 0 ? `Stopped bot and ${kids} sub-bot${kids === 1 ? '' : 's'}` : 'Bot stopped',
+					text: kids > 0 ? `Aborted bot and ${kids} sub-bot${kids === 1 ? '' : 's'}` : 'Bot aborted',
 				});
 				return refresh(true);
 			})
 			.catch((error) => setComposerError(error instanceof Error ? error.message : String(error)));
 	});
-	stop.title = 'Stop this bot and every bot it spawned';
+	stop.title = 'Abort this bot and every bot it spawned (sessions are kept)';
 	stop.setAttribute('aria-label', stop.title);
 	// …and the gentler one sits above it: this turn only, in the chat header.
-	const stopRun = menuItem('', 'stop', 'Stop run (this turn only)', () => void abortRun());
+	const stopRun = menuItem('', 'stop', 'Abort run (this turn only)', () => void abortRun());
 	stopRun.title = 'Abort the current run; the bot and its session stay alive';
 	stopRun.setAttribute('aria-label', stopRun.title);
 	// Rescue: the bot is dead or will not start, so build a replacement from its own
@@ -1417,8 +1417,8 @@ function syncSendButton(): void {
 	const running = status === 'running' || status === 'starting';
 	button.classList.toggle('bv-send-stop', running);
 	button.innerHTML = running ? STOP_ICON : SEND_ICON;
-	button.title = running ? 'Stop run (Esc)' : 'Send';
-	button.setAttribute('aria-label', running ? 'Stop run (Esc)' : 'Send');
+	button.title = running ? 'Abort run (Esc)' : 'Send';
+	button.setAttribute('aria-label', running ? 'Abort run (Esc)' : 'Send');
 	button.onclick = () => {
 		if (running) void abortRun();
 		else void sendInput();
@@ -3502,7 +3502,7 @@ function covers(configured: string[], actual: string[], kind: 'skills' | 'extens
 async function maybeRestartBot(id: string): Promise<void> {
 	if (!confirm('需要重启该 bot 才会生效，是否现在重启？')) return;
 	try {
-		await api(`/api/bots/${id}/stop`, { method: 'POST', body: JSON.stringify({ cascade: false }) });
+		await api(`/api/bots/${id}/abort`, { method: 'POST', body: JSON.stringify({ cascade: false }) });
 		await api(`/api/bots/${id}/resume`, { method: 'POST' });
 		pushItem({ kind: 'notice', level: 'info', text: 'Bot restarted to pick up the new configuration.' });
 	} catch (error) {
@@ -3999,7 +3999,7 @@ function renderTemplateForm(body: HTMLElement, catalog: Catalog, template: Templ
 	const orchInput = document.createElement('input');
 	orchInput.type = 'checkbox';
 	orchInput.checked = Boolean(m.orchestrator);
-	orchLabel.append(orchInput, el('span', undefined, 'Super bot: gets orchestration tools (create/stop/status child bots)'));
+	orchLabel.append(orchInput, el('span', undefined, 'Super bot: gets orchestration tools (create/abort/status child bots)'));
 
 	const field = (label: string, node: HTMLElement): HTMLElement => {
 		const wrap = el('div', 'bv-field');

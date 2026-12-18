@@ -223,12 +223,27 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		}
 	});
 
-	app.post('/api/bots/stop', anyAuth, async (c) => {
-		const body = await c.req.json().catch(() => ({})) as { botId?: string; cascade?: boolean };
+	// A bot aborting a child: same guard as /delete - only its own direct children.
+	app.post('/api/bots/abort', anyAuth, async (c) => {
+		const body = await c.req.json().catch(() => ({})) as {
+			botId?: string;
+			cascade?: boolean;
+			text?: string;
+			parentBotId?: string;
+		};
 		if (!body.botId) return c.json({ error: 'botId is required' }, 400);
+		if (c.req.header('x-bots-token') === manager.token) {
+			const target = manager.getBot(body.botId);
+			if (!target || target.parentBotId !== body.parentBotId) {
+				return c.json({ error: 'can only abort your own child bots' }, 403);
+			}
+		}
 		try {
-			manager.stop(body.botId, body.cascade !== false);
-			return c.json({ ok: true });
+			const result = await manager.abort(body.botId, {
+				cascade: body.cascade === true,
+				...(typeof body.text === 'string' ? { text: body.text } : {}),
+			});
+			return c.json({ ok: true, ...(result.ok ? {} : { idle: true }) });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
 		}
@@ -341,15 +356,6 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		}
 	});
 
-	app.post('/api/bots/:id/stop', userOnly(), (c) => {
-		try {
-			manager.stop(c.req.param('id'), true);
-			return c.json({ ok: true });
-		} catch (error) {
-			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-		}
-	});
-
 	// Rescue: clone this bot's configuration into a new bot, keep the old conversation
 	// as files, re-parent its sub-bots, then delete it. The front end opens the new bot.
 	app.post('/api/bots/:id/rescue', userOnly(), async (c) => {
@@ -417,8 +423,12 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 	});
 
 	app.post('/api/bots/:id/abort', userOnly(), async (c) => {
+		const body = await c.req.json().catch(() => ({})) as { cascade?: boolean; text?: string };
 		try {
-			const result = await manager.abort(c.req.param('id'));
+			const result = await manager.abort(c.req.param('id'), {
+				cascade: body.cascade === true,
+				...(typeof body.text === 'string' ? { text: body.text } : {}),
+			});
 			return c.json({ ok: result.ok });
 		} catch (error) {
 			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);

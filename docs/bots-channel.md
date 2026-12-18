@@ -248,7 +248,7 @@ bot_wait({ botIds: string[], timeoutMs? }) → { botId, status }   // 45s 上限
 bot_result({ botId }) → { text, toolSummary, diffStat? }
 bot_done({ botId, outcome: 'succeeded'|'failed', summary })       // 子 bot 主动汇报
 bot_ask({ botId, question, options? })                            // 子 bot 提问 → Needs-you
-bot_stop({ botId, cascade?: true })
+bot_abort({ botId, cascade?: true, text? })   // 中断当前回合；cascade 递归子 bot；text 中断后立刻投递新指令
 bot_diff({ botId }) → { stat, patch? }
 ```
 
@@ -256,7 +256,7 @@ bot_diff({ botId }) → { stat, patch? }
 
 - `depth >= 4` 拒绝 `bot_create`，提示"在当前 bot 内完成"
 - 无并发上限：`queued` 只表示「还没轮到启动」（创建/恢复后由 pump 立即拉起），不会因为同项目里已有其他 bot 而排队
-- `bot_stop` 级联（父 → 子 → 孙），与 T3 的 `assertStoppable` 同构
+- `bot_abort` 中断（`cascade:true` 时父 → 子 → 孙）；没有单独的 stop：中断保留会话（`cancelled`），彻底清理用 `bot_delete`
 - 子 bot 的 `runtimeMode` 不得超过父（D8）；提升需要显式的人为操作
 - 子 bot 启动时注入 **dispatch preamble**（`botId`/`taskId`/汇报方式/停止方式），否则它不知道要调 `bot_done`
 - 子 bot 进入终态时，hub 会自动把结果摘要作为 **follow-up 消息**推给父 bot（父 busy 时排队，父已被 stop/delete 时跳过），父不需要轮询 `bot_wait`
@@ -286,7 +286,7 @@ POST   /api/bots                         创建实例 { templateId, projectPath,
 GET    /api/bots?project=&parent=        实例列表（供侧边栏树）
 GET    /api/bots/:id                     实例详情（状态/用量/审批）
 POST   /api/bots/:id/input               发送用户消息（steer/follow_up）
-POST   /api/bots/:id/stop                停止（cascade 可选）
+POST   /api/bots/:id/abort               中断当前回合（body: cascade? / text?）
 POST   /api/bots/:id/resume              从 session 恢复
 GET    /api/bots/approvals               Needs-you 收件箱
 POST   /api/bots/approvals/:id           作答 { allow, reason }
@@ -316,7 +316,7 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 ## 12. 里程碑
 
 - **M0（单 bot 可用）**：模板/实例 CRUD、RPC 进程管理、聊天 UI、审批卡、session resume
-- **M1（编排最小闭环）**：MCP 编排工具（create/list/status/wait/stop/message/result）、父子分组 UI、深度护栏
+- **M1（编排最小闭环）**：MCP 编排工具（create/list/status/wait/abort/message/result）、父子分组 UI、深度护栏
 - **M2（生产化）**：worktree 隔离 + diff/合并、Needs-you 收件箱 + 委托批准、事件日志回放、预算与告警
 
 ---
@@ -338,7 +338,7 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 
 1. ~~验证 `PI_PACKAGE_DIR` 落点与版本探测~~ → 已完成，见 §15。
 2. 按 M0 拆分任务：数据层（templates/instances）→ 进程管理（spawn/resume/回收）→ 事件规范化 → UI（列表/聊天/审批）。
-3. 编排队列（M1）先只做 `bot_create/list/status/wait/stop`，`diff/合并` 留到 M2。
+3. 编排队列（M1）先只做 `bot_create/list/status/wait/abort`，`diff/合并` 留到 M2。
 4. 待补的实测项：`pi config` 的 builtin 列表是否可非交互读取（目前用文档名单兜底）、npm 包安装的并发锁行为。
 
 ---
@@ -392,7 +392,7 @@ WS     /ws/bots/:id                      事件流（BotEvent）
 | `TMUX_WEB_BOTS_PI_HOME` | 共享凭证的 Pi 配置目录（默认 `~/.pi/agent`），只软链 `auth.json`/`models.json` |
 | `TMUX_WEB_DATA_DIR` | 数据根（bots 目录在 `<data>/bots`） |
 
-已实现范围：模板/实例 CRUD、Pi RPC 会话、事件流（WS `/ws/bots/:id`）、审批、停止/恢复/删除、worktree 隔离、编排工具（create/list/status/message/wait/result/stop/approvals/approve）、深度 4 的限制（并发不设上限）、成本为 0 的本地事件日志回放。
+已实现范围：模板/实例 CRUD、Pi RPC 会话、事件流（WS `/ws/bots/:id`）、审批、中断/恢复/删除、worktree 隔离、编排工具（create/list/status/message/wait/result/abort/approvals/approve）、深度 4 的限制（并发不设上限）、成本为 0 的本地事件日志回放。
 
 尚未实现（M2 剩余）：Needs-you 的"同类批量批准"、diff/合并 UI、预算告警、模板导入导出。
 

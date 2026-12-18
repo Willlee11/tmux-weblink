@@ -683,6 +683,11 @@ export class BotManager {
 				if (/error|failed/i.test(line)) this.emit(inst.id, { type: 'notice', level: 'warn', text: line.slice(0, 500), at: new Date().toISOString() });
 			},
 			onExit: (_code, _signal) => {
+				// Aborting a turn does not kill pi: it finishes the turn and exits by itself,
+				// which can happen after a new instruction has already started a fresh
+				// process. Only the runtime that is still current may clean up - otherwise a
+				// departing process would tear down its successor and report it as crashed.
+				if (this.runtimes.get(inst.id) !== rpc) return;
 				this.runtimes.delete(inst.id);
 				this.streaming.delete(inst.id);
 				this.clearQueueState(inst.id);
@@ -1531,28 +1536,6 @@ export class BotManager {
 		this.startRetried.clear();
 	}
 
-	stop(id: string, cascade = true): void {
-		const inst = this.store.getInstance(id);
-		if (!inst) throw new Error('bot not found');
-		this.stopping.add(id);
-		if (cascade) for (const child of this.children(id)) this.stop(child.id, true);
-		try {
-			this.runtimes.get(id)?.kill();
-		} catch {
-			/* ignore */
-		}
-		this.runtimes.delete(id);
-		this.streaming.delete(id);
-		this.awaitingStart.delete(id);
-		this.startRetried.delete(id);
-		this.childNudges.delete(id);
-		this.clearQueueState(id);
-		this.expireApprovals(id, 'The bot was stopped before this was answered.');
-		if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
-		this.stopping.delete(id);
-		this.pump();
-	}
-
 	/** Replace what the bot is currently working on (an empty string clears it). */
 	setTask(id: string, task: string): void {
 		const inst = this.store.getInstance(id);
@@ -1855,17 +1838,64 @@ export class BotManager {
 	}
 
 	/**
-	 * Interrupt the current run without killing Pi: the process stays up, the session
-	 * goes back to idle and the message queue is left alone. `ok: false` means there
-	 * was no runtime to interrupt (nothing to do, not an error).
+	 * Interrupt a bot. This is the one way to stop work: there is no separate "stop".
+	 *
+	 * It aborts the current turn (pi drops out of the run and, as it does after any
+	 * settled turn, exits on its own - nothing is killed), clears the runtime state a
+	 * stop used to clear (queue, pending approvals, the watch clocks) and leaves the bot
+	 * at `cancelled`: interrupted, not deleted, so its session and history stay and a
+	 * later message resumes it.
+	 *
+	 * `cascade` interrupts the descendants too and defaults to false: the UI's Esc and
+	 * the "stop this turn" action must only touch the bot in front of the reader, and
+	 * the callers that want the tree (the menu's "Abort bot + sub-bots", the bot_abort
+	 * tool with cascade:true) say so explicitly.
+	 *
+	 * `text` is delivered as a new instruction once the abort has settled - abort-and-
+	 * redirect in one call.
 	 */
-	async abort(id: string): Promise<{ ok: boolean }> {
+	async abort(id: string, opts: { cascade?: boolean; text?: string } = {}): Promise<{ ok: boolean }> {
 		const inst = this.store.getInstance(id);
 		if (!inst) throw new Error('bot not found');
-		const rpc = this.runtimes.get(id);
-		if (!rpc) return { ok: false };
-		await rpc.request({ type: 'abort' }, 30_000);
-		return { ok: true };
+		// While this runs, nothing may wake the bot we are cancelling (a completion notice
+		// or a long-run nudge would start a new turn on top of the abort).
+		this.stopping.add(id);
+		try {
+			if (opts.cascade === true) {
+				for (const child of this.children(id)) {
+					// A child that is already gone must not stop the rest of the cascade.
+					await this.abort(child.id, { cascade: true }).catch(() => undefined);
+				}
+			}
+			let ok = false;
+			const rpc = this.runtimes.get(id);
+			if (rpc) {
+				try {
+					await rpc.request({ type: 'abort' }, 30_000);
+					ok = true;
+				} catch {
+					// The process may already be gone; the cleanup below still applies.
+				}
+			}
+			// What the old stop() did, minus the kill: pi ends the turn and exits by itself.
+			this.clearQueueState(id);
+			this.expireApprovals(id, 'The bot was aborted before this was answered.');
+			this.awaitingStart.delete(id);
+			this.startRetried.delete(id);
+			this.childNudges.delete(id);
+			this.runtimes.delete(id);
+			this.streaming.delete(id);
+			if (!TERMINAL_STATUSES.includes(inst.status)) this.setStatus(id, 'cancelled');
+			if (typeof opts.text === 'string' && opts.text.trim()) {
+				// A fresh instruction straight after an abort: the bot is cancelled (no run
+				// in flight), so this starts the next turn instead of steering the old one.
+				await this.input(id, opts.text);
+			}
+			this.pump();
+			return { ok };
+		} finally {
+			this.stopping.delete(id);
+		}
 	}
 
 	resume(id: string): void {

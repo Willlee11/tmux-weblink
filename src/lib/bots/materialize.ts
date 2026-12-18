@@ -178,10 +178,11 @@ export default function (pi) {
 
   tool('bot_result', 'Bot result', 'Final answer and summary of a child bot.', Type.Object({ botId: Type.String() }), (p) => call('/result', p));
 
-  tool('bot_stop', 'Stop bot', 'Stop a child bot (and its descendants unless cascade is false).', Type.Object({
+  tool('bot_abort', 'Abort bot', 'Abort the current turn of a child bot (optionally cascade to its descendants). Add text to send a new instruction immediately after the abort.', Type.Object({
     botId: Type.String(),
     cascade: Type.Optional(Type.Boolean()),
-  }), (p) => call('/stop', p));
+    text: Type.Optional(Type.String()),
+  }), (p) => call('/abort', p));
 
   tool('bot_delete', 'Delete bot', 'Delete a child bot (and its descendants unless cascade is false).', Type.Object({
     botId: Type.String(),

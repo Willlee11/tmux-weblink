@@ -14,7 +14,7 @@ export const ORCHESTRATION_TOOLS = [
 	'bot_status',
 	'bot_message',
 	'bot_result',
-	'bot_stop',
+	'bot_abort',
 	'bot_delete',
 	'bot_rename',
 	'bot_approvals',
