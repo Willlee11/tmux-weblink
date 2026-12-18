@@ -11,7 +11,7 @@ import { materialize, scanSkillDirs, THINKING_LEVELS } from './materialize.js';
 import { formatBytes, MARKDOWN_TAIL_BYTES, summarizeSessionJsonl } from './rescue-transcript.js';
 import { PiRpc } from './rpc.js';
 import { TelemetryTracker, type Usage } from './telemetry.js';
-import { BUILTIN_EXTENSIONS, buildCatalog, ORCHESTRATION_TOOLS, READONLY_TOOLS } from './catalog.js';
+import { BUILTIN_EXTENSIONS, buildCatalog, describeSkill, ORCHESTRATION_TOOLS, READONLY_TOOLS, resolveResource } from './catalog.js';
 import type {
 	Approval,
 	BotEvent,
@@ -1714,6 +1714,39 @@ export class BotManager {
 	 * - `instance`: the overrides stored on the instance (differences only).
 	 * - `effective`: what the last materialize wrote into the bot's agent dir.
 	 */
+	/**
+	 * The skills this bot has, not just the library's.
+	 *
+	 * Three sources, all of them the bot's own: what materialize wrote into its
+	 * agent/settings.json (template + instance overrides, plus the global layer when the
+	 * instance opts in), the project's `.pi/skills` and `.claude/skills` when it inherits
+	 * project resources, and the declared lists themselves (a bot that has not started
+	 * yet has no settings.json to read). Deduplicated by name, library order irrelevant.
+	 */
+	botSkills(id: string): { name: string; description?: string; path: string }[] {
+		const inst = this.store.getInstance(id);
+		if (!inst) throw new Error('bot not found');
+		const config = this.effectiveConfig(id);
+		const manifest = this.getTemplate(inst.templateId)?.manifest;
+		// An instance's own list replaces the template's, it is never concatenated.
+		const declared = inst.overrides?.skills ?? manifest?.skills ?? [];
+		const refs = uniqueList([
+			...config.effective.skills,
+			...declared,
+			...(config.project.inherited ? config.project.skills : []),
+			...(inst.overrides?.inheritGlobal === true ? config.global.skills : []),
+		]);
+		const seen = new Set<string>();
+		const out: { name: string; description?: string; path: string }[] = [];
+		for (const ref of refs) {
+			const skill = describeSkill(resolveResource('skills', ref));
+			if (seen.has(skill.name)) continue;
+			seen.add(skill.name);
+			out.push(skill);
+		}
+		return out.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
 	effectiveConfig(id: string): {
 		global: { skills: string[]; extensions: string[]; packages: string[]; inherited: boolean };
 		project: {

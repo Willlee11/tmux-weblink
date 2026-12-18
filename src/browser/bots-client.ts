@@ -71,6 +71,7 @@ import { formatDuration, splitLines } from './format.js';
 import { clearLastView, saveLastView } from './last-view.js';
 import { botStatusColor } from './status-colors.js';
 import { followAfterScroll } from './scroll-follow.js';
+import { mergeSkillOptions, skillSuggestion } from './skill-options.js';
 import { addToolArgsChars, applyToolCallFrame, applyToolEvent, dropGeneratingTools, shortArgsCount } from './tool-call-items.js';
 import type {
 	BotInstance,
@@ -95,6 +96,8 @@ const state = {
 	items: new Map<string, Item[]>(),
 	/** Pi's pending steering / follow-up queue, per bot. */
 	queues: new Map<string, { steering: string[]; followUp: string[] }>(),
+	/** The bot's own skills (project + instance), fetched once per bot for the "/" menu. */
+	botSkills: new Map<string, { name: string; description?: string }[]>(),
 	/** Events already folded into the transcript, oldest first, per bot. */
 	eventsAll: new Map<string, Record<string, unknown>[]>(),
 	/** True once the oldest stored event has been loaded: no more paging back. */
@@ -1586,6 +1589,31 @@ function renderSuggestions(): void {
 	});
 }
 
+/**
+ * Fetch the skills this bot has (its own overrides and, when it inherits them, the
+ * project's .pi/skills and .claude/skills) and remember them for this bot. The library
+ * list from the catalog is only half of the menu.
+ */
+async function loadBotSkills(id: string): Promise<void> {
+	// An empty list is cached too: a bot with no extra skills must not be re-fetched on
+	// every keystroke.
+	state.botSkills.set(id, []);
+	try {
+		const res = await api<{ skills?: { name?: string; description?: string }[] }>(`/api/bots/${id}/skills`);
+		const skills = (res?.skills ?? [])
+			.map((skill) => ({
+				name: String(skill?.name || '').trim(),
+				...(skill?.description ? { description: String(skill.description) } : {}),
+			}))
+			.filter((skill) => skill.name);
+		state.botSkills.set(id, skills);
+	} catch {
+		/* the library list still works; the menu just has fewer skills this time */
+	}
+	// If the menu is still open for this bot, redraw it with the merged list.
+	if (state.activeId === id && !document.getElementById('bv-suggest')?.hidden) void refreshSuggestions();
+}
+
 async function refreshSuggestions(): Promise<void> {
 	const input = document.getElementById('bots-input') as HTMLTextAreaElement | null;
 	if (!input) return;
@@ -1602,17 +1630,21 @@ async function refreshSuggestions(): Promise<void> {
 	suggestionRange = { start, end: caret };
 	if (trigger === '/') {
 		const catalog = state.catalog;
+		const botId = state.activeId;
+		const botSkills = botId ? state.botSkills.get(botId) : undefined;
+		// First "/" for this bot: ask for its own skills (project .pi/.claude + its
+		// overrides). Until the answer lands the library list is shown, then the same
+		// keystroke re-runs with both.
+		if (botId && botSkills === undefined) void loadBotSkills(botId);
 		const prompts: Suggestion[] = (catalog?.prompts ?? []).map((prompt) => ({
 			kind: 'prompt' as const,
 			label: `/${prompt.name}`,
 			detail: 'prompt template',
 			value: `/${prompt.name} `,
 		}));
-		const skills: Suggestion[] = (catalog?.skills ?? []).map((skill) => ({
+		const skills: Suggestion[] = mergeSkillOptions(catalog?.skills ?? [], botSkills ?? []).map((skill) => ({
 			kind: 'skill' as const,
-			label: `/skill:${skill.name}`,
-			detail: skill.description || 'skill',
-			value: `/skill:${skill.name} `,
+			...skillSuggestion(skill),
 		}));
 		suggestionItems = [...prompts, ...skills]
 			.filter((item) => item.label.toLowerCase().includes(query.toLowerCase()) || item.detail.toLowerCase().includes(query.toLowerCase()))
@@ -1803,6 +1835,7 @@ function closeBot(): void {
 		// instead of waiting for the socket (and never shows a blank "no messages").
 		state.awaitingReplay.delete(state.activeId);
 		state.awaitingSince.delete(state.activeId);
+		state.botSkills.delete(state.activeId);
 	}
 	// A compaction started for this bot keeps running server-side; its marker is
 	// dropped so a later visit is not blocked by a stale entry.
@@ -1862,6 +1895,8 @@ async function openBot(id: string): Promise<void> {
 	// A queue cached from a previous runtime must not survive reopening the chat;
 	// telemetry is rebuilt from the replayed events instead.
 	state.queues.delete(id);
+	// The project may have gained skills since the last visit: fetch them again.
+	state.botSkills.delete(id);
 	state.telemetry.delete(id);
 	renderTelemetry();
 	attachments.length = 0;

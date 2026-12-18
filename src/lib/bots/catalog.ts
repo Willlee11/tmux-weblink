@@ -107,6 +107,28 @@ function readFrontmatter(text: string): { name?: string; description?: string } 
 	return out;
 }
 
+/**
+ * Name and description of a skill that lives at `skillPath` - a directory holding a
+ * SKILL.md, or a single markdown file. Falls back to the file/directory name when there
+ * is no front matter (or the path is a library reference that was never installed).
+ */
+export function describeSkill(skillPath: string): { name: string; description?: string; path: string } {
+	const base = path.basename(skillPath).replace(/\.md$/, '');
+	let file = skillPath;
+	if (!file.endsWith('.md')) file = path.join(skillPath, 'SKILL.md');
+	let meta: { name?: string; description?: string } = {};
+	try {
+		meta = readFrontmatter(readFileSync(file, 'utf8'));
+	} catch {
+		/* not on disk: the name is all we can offer */
+	}
+	return {
+		name: meta.name || base,
+		...(meta.description ? { description: meta.description } : {}),
+		path: skillPath,
+	};
+}
+
 function listSkills(library: string): Catalog['skills'] {
 	const dir = path.join(library, 'skills');
 	const out: Catalog['skills'] = [];

@@ -500,6 +500,17 @@ export function registerBotRoutes(app: Hono, options: BotRouteOptions): void {
 		return { patch };
 	}
 
+	// The skills this bot has: template + instance overrides, the project's .pi/.claude
+	// skills, and the global layer when the instance inherits it. The composer's "/"
+	// suggestions merge this with the library list from the catalog.
+	app.get('/api/bots/:id/skills', userOnly(), (c) => {
+		try {
+			return c.json({ skills: manager.botSkills(c.req.param('id')) });
+		} catch (error) {
+			return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
+		}
+	});
+
 	app.get('/api/bots/:id/config', userOnly(), async (c) => {
 		const id = c.req.param('id');
 		const inst = manager.getBot(id);
