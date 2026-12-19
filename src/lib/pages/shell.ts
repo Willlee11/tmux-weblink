@@ -1383,6 +1383,14 @@ export function renderShell(cfg: ShellConfig): string {
   .bv-attach-strip { display: flex; gap: 6px; padding: 8px 10px 0; overflow-x: auto; }
   .bv-attach-strip[hidden] { display: none; }
   .bv-attach-chip { position: relative; flex: 0 0 auto; }
+  /* The image is being resized: hold the place in the strip so the order of the
+     attachments does not depend on which one finishes compressing first. */
+  .bv-attach-chip.bv-attach-pending { display: inline-flex; align-items: center; }
+  .bv-attach-note {
+    display: inline-flex; align-items: center; padding: 6px 8px; border-radius: 6px;
+    border: 1px dashed var(--panel-border); color: var(--panel-muted);
+    font-size: var(--text-3xs);
+  }
   .bv-attach-chip img {
     width: 56px; height: 56px; object-fit: cover; display: block;
     border-radius: 8px; border: 1px solid var(--panel-border);

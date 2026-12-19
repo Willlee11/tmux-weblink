@@ -72,6 +72,15 @@ import { clearLastView, saveLastView } from './last-view.js';
 import { botStatusColor } from './status-colors.js';
 import { followAfterScroll } from './scroll-follow.js';
 import { mergeSkillOptions, skillSuggestion } from './skill-options.js';
+import {
+	dataUrlBytes,
+	fitWithin,
+	IMAGE_STEPS,
+	imageSizeLabel,
+	needsAnotherStep,
+	readableHttpError,
+	shouldReencode,
+} from './image-resize.js';
 import { addToolArgsChars, applyToolCallFrame, applyToolEvent, dropGeneratingTools, shortArgsCount } from './tool-call-items.js';
 import type {
 	BotInstance,
@@ -205,6 +214,10 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 	if (!res.ok) {
 		const reason = (data as { error?: unknown } | null)?.error;
 		if (typeof reason === 'string' && reason) throw new Error(reason);
+		// A proxy's 413 (and anything similar) is an HTML page, not our JSON error:
+		// "HTTP 413 … <html>…" is not something a reader can act on.
+		const readable = readableHttpError(res.status, text);
+		if (readable) throw new Error(readable);
 		// A proxy or an old hub often answers with the status line itself ("404 Not
 		// Found"); repeating it after the status reads like a stutter, so drop it.
 		const duplicate = !body || body.startsWith(String(res.status)) || body.toLowerCase() === res.statusText.toLowerCase();
@@ -1472,7 +1485,16 @@ function setSending(value: boolean): void {
 }
 
 /** Images waiting to be sent with the next message. */
-const attachments: { data: string; mimeType: string; name: string; preview: string }[] = [];
+const attachments: {
+	data: string;
+	mimeType: string;
+	name: string;
+	preview: string;
+	/** Set while the image is being resized; the chip shows a placeholder. */
+	pending?: boolean;
+	/** Tooltip: "1024×768 · 180KB" once the size is known. */
+	label?: string;
+}[] = [];
 const MAX_ATTACHMENTS = 4;
 const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 
@@ -1490,8 +1512,26 @@ function renderAttachments(): void {
 	attachments.forEach((attachment, index) => {
 		const chip = el('span', 'bv-attach-chip');
 		const image = el('img');
+		if (attachment.pending) {
+			// Resizing takes a moment on a big photo: hold the place (order in the strip
+			// must not depend on which image finished first) and say what is happening.
+			chip.classList.add('bv-attach-pending');
+			const note = el('span', 'bv-attach-note', 'Compressing…');
+			const remove = el('button', 'bv-attach-remove', '×');
+			remove.type = 'button';
+			remove.title = `Remove ${attachment.name}`;
+			remove.setAttribute('aria-label', `Remove ${attachment.name}`);
+			remove.onclick = () => {
+				attachments.splice(index, 1);
+				renderAttachments();
+			};
+			chip.append(note, remove);
+			strip.appendChild(chip);
+			return;
+		}
 		image.src = attachment.preview;
 		image.alt = attachment.name;
+		if (attachment.label) image.title = attachment.label;
 		const remove = el('button', 'bv-attach-remove', '×');
 		remove.type = 'button';
 		remove.title = `Remove ${attachment.name}`;
@@ -1503,6 +1543,75 @@ function renderAttachments(): void {
 		chip.append(image, remove);
 		strip.appendChild(chip);
 	});
+}
+
+function readAsDataUrl(blob: Blob): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => resolve(String(reader.result ?? ''));
+		reader.onerror = () => reject(new Error('could not read the image'));
+		reader.readAsDataURL(blob);
+	});
+}
+
+/**
+ * Resize + re-encode so the upload fits through the proxy.
+ *
+ * A phone photo goes up as several megabytes of base64 and comes back 413. The image is
+ * drawn onto a canvas and encoded as JPEG, stepping down (1568px/0.82, then 1280/0.72,
+ * 1024/0.6, 800/0.5) until the dataURL fits the budget. An image already small enough
+ * is returned untouched - re-encoding a screenshot would only lose transparency and
+ * sharpness. Returns the original on any failure: a too-big picture is better than a
+ * dropped one, and the server's limit still refuses it with a readable message.
+ */
+async function compressImage(
+	file: File,
+	original: string,
+): Promise<{ dataUrl: string; mimeType: string; width: number; height: number; label: string }> {
+	const fallback = { dataUrl: original, mimeType: file.type, width: 0, height: 0, label: imageSizeLabel(0, 0, dataUrlBytes(original)) };
+	try {
+		const bitmap = await createImageBitmap(file);
+		const width = bitmap.width;
+		const height = bitmap.height;
+		const keep = { dataUrl: original, mimeType: file.type, width, height, label: imageSizeLabel(width, height, dataUrlBytes(original)) };
+		if (!shouldReencode({ width, height, dataUrlChars: original.length })) {
+			bitmap.close?.();
+			return keep;
+		}
+		let best: { dataUrl: string; mimeType: string; width: number; height: number; label: string } | null = null;
+		for (let step = 0; step < IMAGE_STEPS.length; step++) {
+			const { maxEdge, quality } = IMAGE_STEPS[step];
+			const fit = fitWithin(width, height, maxEdge);
+			const canvas = document.createElement('canvas');
+			canvas.width = fit.width;
+			canvas.height = fit.height;
+			const ctx = canvas.getContext('2d');
+			if (!ctx) break;
+			// JPEG has no alpha: a transparent PNG would come out black. White is what a
+			// reader expects behind a cut-out, and it matches the page background.
+			ctx.fillStyle = '#ffffff';
+			ctx.fillRect(0, 0, fit.width, fit.height);
+			ctx.drawImage(bitmap, 0, 0, fit.width, fit.height);
+			const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+			if (!blob) continue;
+			const dataUrl = await readAsDataUrl(blob);
+			best = {
+				dataUrl,
+				mimeType: 'image/jpeg',
+				width: fit.width,
+				height: fit.height,
+				label: imageSizeLabel(fit.width, fit.height, blob.size),
+			};
+			if (!needsAnotherStep(dataUrl.length, step)) break;
+		}
+		bitmap.close?.();
+		if (!best) return keep;
+		// Re-encoding that made the file larger is not an improvement.
+		if (best.dataUrl.length >= original.length && original.length <= 1_200_000) return keep;
+		return best;
+	} catch {
+		return fallback;
+	}
 }
 
 async function addAttachment(file: File): Promise<void> {
@@ -1518,20 +1627,47 @@ async function addAttachment(file: File): Promise<void> {
 		setComposerError('Images must be smaller than 4 MB.');
 		return;
 	}
-	const preview = await new Promise<string>((resolve, reject) => {
-		const reader = new FileReader();
-		reader.onload = () => resolve(String(reader.result ?? ''));
-		reader.onerror = () => reject(new Error('could not read the image'));
-		reader.readAsDataURL(file);
-	});
-	const comma = preview.indexOf(',');
-	attachments.push({
-		data: preview.slice(comma + 1),
+	// Hold the slot now: the images must keep the order they were picked in, whatever
+	// order the resizing finishes in.
+	const slot: (typeof attachments)[number] = {
+		data: '',
 		mimeType: file.type,
 		name: file.name || 'image',
-		preview,
-	});
+		preview: '',
+		pending: true,
+	};
+	attachments.push(slot);
 	setComposerError(null);
+	renderAttachments();
+	try {
+		const original = await readAsDataUrl(file);
+		const compressed = await compressImage(file, original);
+		const comma = compressed.dataUrl.indexOf(',');
+		Object.assign(slot, {
+			data: compressed.dataUrl.slice(comma + 1),
+			mimeType: compressed.mimeType,
+			preview: compressed.dataUrl,
+			label: compressed.label,
+			pending: false,
+		});
+	} catch (error) {
+		// Never drop the attachment because compressing failed: fall back to the original
+		// (the send itself reports a readable error if the server still refuses it).
+		try {
+			const original = await readAsDataUrl(file);
+			Object.assign(slot, {
+				data: original.slice(original.indexOf(',') + 1),
+				preview: original,
+				label: imageSizeLabel(0, 0, dataUrlBytes(original)),
+				pending: false,
+			});
+		} catch {
+			// Unreadable file: drop the placeholder and say so.
+			const at = attachments.indexOf(slot);
+			if (at >= 0) attachments.splice(at, 1);
+			setComposerError(error instanceof Error ? error.message : String(error));
+		}
+	}
 	renderAttachments();
 }
 
